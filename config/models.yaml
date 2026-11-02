@@ -1,0 +1,24 @@
+profiles:
+  cheap:  {sdk: anthropic, model: deepseek-v4-pro, api_key_env: DEEPSEEK_API_KEY, base_url: https://api.deepseek.com/anthropic}
+  strong: {sdk: anthropic, model: claude-opus-4-8, api_key_env: ANTHROPIC_API_KEY, params: {thinking: {type: adaptive}, output_config: {effort: high}, cache_control: {type: ephemeral}}}
+routing:
+  recon_agent: cheap
+  auditor_agent: strong
+  identifier: cheap
+  hacker: cheap
+  reviewer: strong
+  reporter: cheap
+budgets:
+  per_task_tokens:        # node 별 task_key 당 토큰 한도. 목록에 없는 node 는 default
+    default: 150_000
+    recon_agent: 150_000  # task = entrypoint 또는 모듈
+    identifier: 300_000   # task = hypothesis
+    hacker: 300_000
+  per_run_usd: null      # 런 = 프로젝트 1개 스캔. null 이면 무제한
+prices:
+  prices_updated: 2026-09-22
+  price_table:
+    deepseek-flash: {input: 0.15, output: 0.6}
+    claude-opus-5: {input: 100, output: 100}
+    claude-opus-4-8: {input: 5.0, output: 25.0}   # 예산 기능은 꺼져 있음
+    gpt-5.6-sol: {input: 50, output: 50}

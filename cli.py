@@ -1,0 +1,520 @@
+# 진입점. 실행: python autocve/cli.py --target <repo>
+import argparse
+import asyncio
+import contextlib
+import io
+import re
+import sys
+import time
+from pathlib import Path
+
+import agents.hacker.hacker_agent as hacker_mod
+import agents.sandbox as sandbox_mod
+from agents.auditor.auditor_agent import AuditorAgent
+from agents.hacker.hacker_agent import HackerAgent
+from agents.identifier.identifier_agent import IdentifierAgent
+from agents.orchestrator import AgentOrchestrator
+from agents.recon.codeql.run import CodeQLError, DEFAULT_MAX_PATHS, run_codeql
+from agents.recon.recon_agent import ReconAgent
+from agents.reporter.reporter_agent import ReporterAgent
+from agents.reviewer.reviewer_agent import ReviewerAgent
+from agents.sandbox import SANDBOX_CONCURRENCY, Sandbox
+from states.db.db_build import build_db
+from states.db.db import LiteConnector
+from states.llm.client import REFUSAL, LLMClient, LLMConfigError, ProviderError
+from states.poc_paths import format_poc_dir
+from states.queue import QueueManager
+from states.console import Console, fit, format_count, format_duration, format_tokens, get_width, run_with_status
+from states.security_policy import SecurityPolicy
+from states.static_init import StaticInitializer, InitializeFailedError
+
+PROJECT_ROOT = Path(__file__).resolve().parent   # 공개 저장소 (Just Another Auditor) 의 루트 = 이 파일의 디렉터리
+
+
+def positive_int(text: str) -> int:
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"must be >= 1, got {n}")
+    return n
+
+
+# 조정 옵션: 값은 코드 기본값 그대로 두고 옵션으로만 바꾼다
+WORKER_AGENTS = ("recon", "auditor", "identifier", "hacker", "reviewer", "reporter")
+ITERATION_AGENTS = ("hacker", "reviewer", "reporter")
+
+
+# "AGENT=N" (N >= 1). allowed 밖의 AGENT 는 오류
+def agent_count(allowed: tuple[str, ...]):
+    def parse(text: str) -> tuple[str, int]:
+        name, sep, value = text.partition("=")
+        if not sep or name not in allowed:
+            raise argparse.ArgumentTypeError(f"expected AGENT=N with AGENT in {', '.join(allowed)}, got {text!r}")
+        try:
+            return name, positive_int(value)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"N must be an integer, got {value!r}") from None
+    return parse
+
+
+# docker --memory 형식 (예: 512m, 3g)
+def memory_size(text: str) -> str:
+    if not re.fullmatch(r"[1-9][0-9]*[bkmg]?", text):
+        raise argparse.ArgumentTypeError(f"expected a size like 512m or 3g, got {text!r}")
+    return text
+
+
+def positive_float(text: str) -> str:
+    try:
+        ok = float(text) > 0
+    except ValueError:
+        ok = False
+    if not ok:
+        raise argparse.ArgumentTypeError(f"must be a number > 0, got {text!r}")
+    return text
+
+
+# 옵션으로 받은 조정값을 실행 동안만 적용. 반환한 함수가 원래 값으로 되돌린다 (같은 프로세스에서 cli 를 여러 번 부르는 테스트)
+def apply_tuning(args: argparse.Namespace):
+    agents = {"recon": ReconAgent, "auditor": AuditorAgent, "identifier": IdentifierAgent, "hacker": HackerAgent, "reviewer": ReviewerAgent,
+              "reporter": ReporterAgent}
+    saved: list[tuple[object, str, object]] = []
+
+    def put(obj: object, attr: str, value: object) -> None:
+        saved.append((obj, attr, getattr(obj, attr)))
+        setattr(obj, attr, value)
+
+    workers = dict(AgentOrchestrator.WORKERS)
+    for name, n in args.workers:
+        workers[name] = n
+    put(AgentOrchestrator, "WORKERS", workers)
+    for name, n in args.max_iterations:
+        put(agents[name], "MAX_ITERATIONS", n)
+    if args.max_tokens is not None:
+        for agent in agents.values():
+            put(agent, "MAX_TOKENS", args.max_tokens)
+    if args.container_memory is not None:
+        put(sandbox_mod, "MEMORY", args.container_memory)
+    if args.container_cpus is not None:
+        put(sandbox_mod, "CPUS", args.container_cpus)
+    if args.max_poc_file_bytes is not None:
+        put(hacker_mod, "MAX_POC_FILE_BYTES", args.max_poc_file_bytes)
+    if args.max_failed_hacker is not None:
+        put(QueueManager, "MAX_FAILED_HACKER", args.max_failed_hacker)
+    if args.max_failed_identifier is not None:
+        put(QueueManager, "MAX_FAILED_IDENTIFIER", args.max_failed_identifier)
+
+    def restore() -> None:
+        for obj, attr, value in reversed(saved):
+            setattr(obj, attr, value)
+    return restore
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(prog="jaa")
+    ap.add_argument("--target", required=True, type=Path,
+                    help="분석 대상 저장소 디렉터리")
+    ap.add_argument("--out-dir", type=Path, default=None,
+                    help="산출물 루트. 실행마다 <UTC>/ 아래 map.sqlite, codeql, logs, poc (기본: results/<target 이름>)")
+    ap.add_argument("--db", type=Path, default=None,
+                    help="sqlite 파일 경로 (기본: <out-dir>/<UTC>/map.sqlite. 실행마다 결과의 일부로 남는다)")
+    ap.add_argument("--models", type=Path, default=PROJECT_ROOT / "config" / "models.yaml",
+                    help="LLM 프로파일, 예산 설정 (기본: autocve/config/models.yaml)")
+    ap.add_argument("--ram", type=int, default=None,
+                    help="codeql 메모리 MB (기본: codeql 기본값)")
+    ap.add_argument("--max-paths", type=int, default=DEFAULT_MAX_PATHS,
+                    help=f"taint alert 당 기록할 경로 상한 (기본: {DEFAULT_MAX_PATHS})")
+    ap.add_argument("--exclude", action="append", default=[], metavar="DIR",
+                    help="codeql 추출에서 제외할 target 기준 상대 디렉터리. 반복 지정 (예: --exclude test --exclude demo)")
+    ap.add_argument("--reuse-codeql", action="store_true",
+                    help="codeql 실행 없이 <out-dir> 의 가장 최근 산출물로 db 구축")
+    ap.add_argument("--skip-recon", action="store_true",
+                    help="LLM 재검수(recon) 와 통제 감사(audit) 생략. codeql, db 구축까지만")
+    ap.add_argument("--exec-network-none", action="store_true",
+                    help="PoC 실행 (docker run) 단계의 네트워크 차단. build 단계는 허용")
+    ap.add_argument("--docker-concurrency", type=positive_int, default=None, metavar="N",
+                    help=f"PoC 실행 (docker build + run) 동시 개수 (기본: {SANDBOX_CONCURRENCY})")
+    ap.add_argument("--security-policy", action="append", default=[], type=Path, metavar="PATH",
+                    help="보안 정책 문서 (md, txt, html 원문). 반복 지정. 없으면 대상 루트, docs/, .github/ 의 SECURITY* 탐색")
+    ap.add_argument("--skip-lv2", action="store_true",
+                    help="Lv2 에이전트 실행 생략. identifier 큐 적재까지만")
+    ap.add_argument("--skip-report", action="store_true",
+                    help="Reporter (root cause 묶기, 리포트 초안) 생략. Reviewer 판정까지만")
+    ap.add_argument("--report-lang", default="English", metavar="LANG",
+                    help="리포트 언어. 자유 문자열 그대로 Reporter 에 전달 (기본: English)")
+    ap.add_argument("--report-only", type=Path, default=None, metavar="RUN_DIR",
+                    help="지난 실행 디렉터리 (results/<target>/<UTC>) 의 map.sqlite 와 poc 로 Reporter 만 다시 실행")
+    ap.add_argument("--workers", action="append", default=[], type=agent_count(WORKER_AGENTS), metavar="AGENT=N",
+                    help=f"에이전트별 동시 대화 수. 반복 지정 (기본: {AgentOrchestrator.WORKERS})")
+    ap.add_argument("--max-iterations", action="append", default=[], type=agent_count(ITERATION_AGENTS),
+                    metavar="AGENT=N", help=f"대화 1회의 요청 상한 ({', '.join(ITERATION_AGENTS)}). 반복 지정 "
+                    f"(기본: hacker {HackerAgent.MAX_ITERATIONS}, reviewer {ReviewerAgent.MAX_ITERATIONS}, "
+                    f"reporter {ReporterAgent.MAX_ITERATIONS})")
+    ap.add_argument("--max-tokens", type=positive_int, default=None, metavar="N",
+                    help=f"응답 1회의 출력 토큰 상한, 모든 에이전트 (기본: {HackerAgent.MAX_TOKENS})")
+    ap.add_argument("--container-memory", type=memory_size, default=None, metavar="SIZE",
+                    help=f"PoC 컨테이너별 메모리 상한, docker --memory 형식 (기본: {sandbox_mod.MEMORY})")
+    ap.add_argument("--container-cpus", type=positive_float, default=None, metavar="N",
+                    help=f"PoC 컨테이너별 CPU 상한 (기본: {sandbox_mod.CPUS})")
+    ap.add_argument("--max-poc-file-bytes", type=positive_int, default=None, metavar="N",
+                    help=f"write_poc_file 파일당 크기 상한 (기본: {hacker_mod.MAX_POC_FILE_BYTES})")
+    ap.add_argument("--max-failed-hacker", type=positive_int, default=None, metavar="N",
+                    help=f"계보당 Hacker 쪽 실패 상한. 도달하면 abandoned (기본: {QueueManager.MAX_FAILED_HACKER})")
+    ap.add_argument("--max-failed-identifier", type=positive_int, default=None, metavar="N",
+                    help=f"계보당 Identifier 쪽 실패 상한 (기본: {QueueManager.MAX_FAILED_IDENTIFIER})")
+    ap.add_argument("--verbose", action="store_true",
+                    help="상세 출력: 절대 경로, db 구축 통계, 에이전트별 단위 수와 실패 목록 (task key, stop_reason)")
+    ap.add_argument("--extensive-defense-check", action="store_true",
+                    help="site 가 없는 name_heuristic 방어까지 identifier 큐에 적재")
+    return ap.parse_args(argv)
+
+
+# ---- 출력. 상태 줄과 오류는 stderr, 머리 부분, 단계 결과 줄, 최종 요약은 stdout ----
+PHASES = 5
+
+
+def phase_prefix(n: int, total: int, name: str) -> str:
+    return f"[{n}/{total}] {name:<9} "
+
+
+def phase_done(prefix: str, body: str, started: float) -> None:
+    Console.line(fit(prefix + body, format_duration(time.monotonic() - started), get_width(), truncate=False))
+
+
+# 현재 디렉터리 기준 상대 경로, 밖이면 절대 경로
+def show_path(p: Path) -> str:
+    try:
+        return str(Path(p).resolve().relative_to(Path.cwd()))
+    except ValueError:
+        return str(p)
+
+
+def describe_policy() -> str:
+    target = StaticInitializer.target_path
+    parts = [f"{s.path.name} ({'repository' if target and s.path.is_relative_to(target) else 'operator'}, "
+             f"{format_count(len(s.raw.encode('utf-8')))} bytes)" for s in SecurityPolicy.sources]
+    return ", ".join(parts) or "none"
+
+
+def print_header(report_only: bool) -> None:
+    Console.line(f"AutoCVE  {StaticInitializer.target_path.name}")
+    Console.line(f"  run     {show_path(StaticInitializer.run_dir)}" + (" (report only)" if report_only else ""))
+    Console.line(f"  policy  {describe_policy()}")
+    # --verbose: 지금까지의 절대 경로 줄
+    Console.detail(f"target: {StaticInitializer.target_path}")
+    Console.detail(f"db:     {StaticInitializer.db_path}")
+    Console.detail(f"run:    {StaticInitializer.run_dir}")
+    if not report_only:
+        Console.detail(f"codeql: {StaticInitializer.codeql_currdir}")
+    Console.detail("policy: " + (", ".join(str(s.path) for s in SecurityPolicy.sources) or "none"))
+    Console.line()
+
+
+def count_rows(table: str, where: str = "") -> int:
+    return LiteConnector.scalar(f"SELECT COUNT(*) FROM {table} {where}")
+
+
+def hypothesis_counts() -> dict[str, int]:
+    return {r["status"]: r["n"] for r in LiteConnector.query(
+        "SELECT status, COUNT(*) AS n FROM hypothesis GROUP BY status")}
+
+
+def render_recon() -> str:
+    return f"units {ReconAgent.units_done}/{ReconAgent.units_total}"
+
+
+def render_audit() -> str:
+    return f"units {AuditorAgent.units_done}/{AuditorAgent.units_total}"
+
+
+def render_hacking() -> str:
+    h = hypothesis_counts()
+    q: dict[tuple[str, str], int] = {(r["name"], r["status"]): r["n"] for r in LiteConnector.query(
+        "SELECT name, status, COUNT(*) AS n FROM queue WHERE status IN ('pending', 'running') GROUP BY name, status")}
+    agents = []
+    for name, queue in (("identifier", "identifier"), ("hacker", "hacker"), ("reviewer", "review")):
+        waiting = q.get((queue, "pending"), 0)
+        agents.append(f"{name} {q.get((queue, 'running'), 0)}" + (f" (+{waiting} queued)" if waiting else ""))
+    return (f"hypotheses {sum(h.values())} (confirmed {h.get('success', 0)}, abandoned {h.get('abandoned', 0)}) | "
+            + " | ".join(agents))
+
+
+def render_report() -> str:
+    if ReporterAgent.stage != "writing":
+        return "grouping..."
+    done = count_rows("queue", "WHERE name = 'report' AND status IN ('done', 'failed')")
+    return f"writing {done}/{count_rows('queue', "WHERE name = 'report'")}"
+
+
+# --verbose: 에이전트별 단위 수와 실패 목록 (지금까지의 요약 줄)
+def detail_units(name: str, rs: list) -> None:
+    final = list({r.key: r for r in rs}.values())      # results 는 시도마다 하나. 단위는 마지막 시도로 한 번
+    failed = [r for r in final if r.status != "ok"]
+    Console.detail(f"{name}: {len(final)} units, {len(rs)} attempts, ok {len(final) - len(failed)}, failed {len(failed)}")
+    for r in failed:
+        Console.detail(f"  failed {r.key}: {r.stop_reason} {r.error}".rstrip())
+
+
+# Reporter 실행 (알림은 cli 출력). 반환: ReporterAgent.run_async 결과
+def run_reporter(prefix: str) -> dict:
+    started = time.monotonic()
+    out = asyncio.run(run_with_status(ReporterAgent.run_async(AgentOrchestrator.WORKERS["reporter"]),
+                                      render_report, prefix, started))
+    group = out["group"]
+    if group.stop_reason == "no_success":
+        Console.detail("reports: none (no success)")
+        phase_done(prefix, "no confirmed findings", started)
+        return out
+    final = list({r.key: r for r in out["write"]}.values())
+    failed = [r for r in final if r.status != "ok"]
+    attempts = int(group.key.rsplit(":", 1)[1])
+    state = "ok" if group.status == "ok" else "failed, fallback to single-success groups"
+    Console.detail(f"reporter: grouping {state} ({attempts} attempt{'s' if attempts > 1 else ''}), "
+                   f"{len(final) - len(failed)} reports, failed {len(failed)}")
+    for r in failed:
+        Console.detail(f"  failed {r.key}: {r.stop_reason} {r.error}".rstrip())
+    groups = ReporterAgent.summarize_groups()
+    Console.detail(f"reports: {len(groups)} groups (success {sum(g['success'] for g in groups)}, "
+                   f"merged {sum(g['merged'] for g in groups)})")
+    phase_done(prefix, f"{len(groups)} groups, {sum(1 for g in groups if g['file'])} reports"
+               + (", grouping fell back to single-success groups" if group.status != "ok" else ""), started)
+    return out
+
+
+# 판정 없이 끝난 PoC (review 큐 failed) 와 사유. 사유는 그 항목의 마지막 Reviewer 시도 결과
+# 거절이면 "refusal (<category>)", 아니면 "<stop_reason> (<시도 수> attempts)". 실행 중 결과가 없으면 unknown
+def format_unreviewed(attempts: list) -> list[str]:
+    keys = [r["item_key"] for r in LiteConnector.query(
+        "SELECT item_key FROM queue WHERE name = 'review' AND status = 'failed' ORDER BY id")]
+    if not keys:
+        return []
+    lines = [f"unreviewed   {len(keys)} PoC{'s' if len(keys) > 1 else ''} ran but got no verdict"]
+    for k in keys:
+        h, a = (int(x) for x in k.split(":"))
+        tries = [r for r in attempts if r.key == f"review:{h}:{a}"]
+        if not tries:
+            reason = "unknown"
+        elif tries[-1].stop_reason == REFUSAL:
+            reason = tries[-1].error
+        else:
+            reason = f"{tries[-1].stop_reason} ({len(tries)} attempt{'s' if len(tries) > 1 else ''})"
+        lines.append(f"  poc/{format_poc_dir(h, a)}/  {reason}")
+    return lines
+
+
+# 최종 요약. 화면 용어: success -> confirmed, superseded -> replaced
+def print_summary(started: float, attempts: list, hacking: bool, reported: bool) -> None:
+    Console.line()
+    Console.line(f"Done in {format_duration(time.monotonic() - started)}")
+    Console.line()
+    if hacking:
+        h = hypothesis_counts()
+        Console.line(f"hypotheses   {sum(h.values())} tested: {h.get('success', 0)} confirmed, {h.get('abandoned', 0)} "
+                     f"abandoned, {h.get('superseded', 0)} replaced" + (f", {h['open']} open" if h.get("open") else ""))
+        merged = count_rows("merged_hypothesis", "WHERE status = 'merged'")
+        if merged:
+            from agents.reporter.reporter_agent import select_report_items
+            Console.line(f"             {merged} duplicates merged before testing "
+                         f"({len(select_report_items()[1])} of them point to a confirmed finding)")
+        for line in format_unreviewed(attempts):
+            Console.line(line)
+    if reported:
+        groups = ReporterAgent.summarize_groups()
+        if not groups:
+            Console.line("reports      none (no confirmed findings)")
+        else:
+            Console.line(f"reports      {len(groups)} groups from {sum(g['success'] for g in groups)} confirmed findings")
+            for g in groups:
+                Console.line(f"  {g['id']:<2} {g['cwe']:<9}{g['cvss']:>4}  {g['title']}"
+                             + ("" if g["file"] else "  (report not written)")
+                             + (f"  suspect {g['suspect']}" if g["suspect"] else ""))
+    t = Console.tokens
+    Console.line(f"tokens       input {format_tokens(t['input'])} (cache {format_tokens(t['cache'])}), "
+                 f"output {format_tokens(t['output'])}")
+    failed = sum(1 for r in attempts if r.status != "ok")
+    if failed:
+        Console.line(f"failures     {failed} conversations ended without a result (retried); --verbose for details")
+    index = StaticInitializer.run_dir / "report" / "index.md"
+    if reported and index.is_file():
+        Console.line()
+        Console.line(f"report index  {show_path(index)}")
+
+
+REPORT_ONLY_CONFLICTS = (("db", "--db"), ("out_dir", "--out-dir"), ("reuse_codeql", "--reuse-codeql"),
+                         ("skip_recon", "--skip-recon"), ("skip_lv2", "--skip-lv2"), ("skip_report", "--skip-report"))
+
+
+# --report-only: 함께 줄 수 없는 옵션은 오류 (조용히 무시하면 다른 db 를 쓴다고 착각할 수 있다)
+def main_report_only(args: argparse.Namespace) -> int:
+    bad = [flag for attr, flag in REPORT_ONLY_CONFLICTS if getattr(args, attr) not in (None, False)]
+    if bad:
+        Console.error(f"{bad[0]} cannot be used with --report-only")
+        return 1
+    started = time.monotonic()
+    StaticInitializer.target_path = args.target
+    StaticInitializer.models_path = args.models
+    StaticInitializer.security_policy_paths = tuple(args.security_policy)
+    StaticInitializer.report_lang = args.report_lang
+    try:
+        StaticInitializer.init_report_only(args.report_only)
+        print_header(report_only=True)
+        LLMClient.get_profile(ReporterAgent.NODE).read_api_key()
+        out = run_reporter(phase_prefix(1, 1, "report"))
+        print_summary(started, [out["group"], *out["write"]], hacking=False, reported=True)
+    except (InitializeFailedError, LLMConfigError) as e:
+        Console.error(f"{type(e).__name__}: {e}")
+        return 1
+    except ProviderError as e:
+        Console.error(f"{type(e).__name__}: {e}. reporter stopped; rerun with --report-only")
+        return 1
+    finally:
+        StaticInitializer.shutdown()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    Console.reset()
+    Console.verbose = args.verbose
+    restore = apply_tuning(args)
+    try:
+        if args.report_only is not None:
+            return main_report_only(args)
+        return main_run(args)
+    finally:
+        restore()
+
+
+def main_run(args: argparse.Namespace) -> int:
+
+    StaticInitializer.target_path = args.target
+    StaticInitializer.out_root = (args.out_dir if args.out_dir is not None
+                                  else PROJECT_ROOT / "results" / args.target.resolve().name)
+    StaticInitializer.db_path = args.db   # None 이면 init_storage 가 run_dir/map.sqlite 로 정한다
+    StaticInitializer.reuse_codeql = args.reuse_codeql
+    StaticInitializer.exclude = tuple(args.exclude)
+    StaticInitializer.exec_network_none = args.exec_network_none
+    StaticInitializer.docker_concurrency = args.docker_concurrency
+    StaticInitializer.models_path = args.models
+    StaticInitializer.security_policy_paths = tuple(args.security_policy)
+    StaticInitializer.report_lang = args.report_lang
+    started = time.monotonic()
+    attempts: list = []          # 모든 대화 시도 결과 (최종 요약의 실패 수)
+    try:
+        stage = "init"
+        StaticInitializer.init_all()
+        print_header(report_only=False)
+
+        # 사전 키 누락 검사
+        # 키 누락은 codeql 오래걸리니까 그 전에 실패시키기
+        if not args.skip_recon:
+            LLMClient.get_profile(ReconAgent.NODE).read_api_key()
+            LLMClient.get_profile(AuditorAgent.NODE).read_api_key()
+        if not args.skip_lv2:
+            for node in (IdentifierAgent.NODE, HackerAgent.NODE, ReviewerAgent.NODE):
+                LLMClient.get_profile(node).read_api_key()
+            if not args.skip_report:
+                LLMClient.get_profile(ReporterAgent.NODE).read_api_key()
+            if not Sandbox.is_docker_running():
+                raise InitializeFailedError("docker daemon not running")
+
+        # [1/5] map: codeql (동기라 시작 줄만), db 구축. db 통계는 --verbose
+        prefix, t = phase_prefix(1, PHASES, "map"), time.monotonic()
+        if not args.reuse_codeql:
+            Console.status(prefix + "codeql running...")
+            run_codeql(StaticInitializer.target_path, StaticInitializer.codeql_currdir,
+                       ram=args.ram, max_paths=args.max_paths, exclude=StaticInitializer.exclude)
+        Console.status(prefix + "building map...")
+        if Console.verbose:
+            Console.clear_status()
+            build_db(StaticInitializer.codeql_currdir)
+        else:
+            with contextlib.redirect_stdout(io.StringIO()):
+                build_db(StaticInitializer.codeql_currdir)
+        phase_done(prefix, f"codeql {'reused' if args.reuse_codeql else 'ran'}, {format_count(count_rows('files'))} files, "
+                   f"{format_count(count_rows('functions'))} functions, {format_count(count_rows('entrypoints'))} "
+                   f"entrypoints, {format_count(count_rows('sinkable'))} sinks, "
+                   f"{format_count(count_rows('taint_paths'))} taint paths", t)
+
+        # [2/5] recon. 단위 실패는 종료 코드에 반영하지 않는다 (recon_unit 로그에 기록)
+        prefix, t = phase_prefix(2, PHASES, "recon"), time.monotonic()
+        if args.skip_recon:
+            Console.line(prefix + "skipped")
+        else:
+            stage = "recon"
+            results = asyncio.run(run_with_status(ReconAgent.run_async(AgentOrchestrator.WORKERS["recon"]),
+                                                  render_recon, prefix, t))
+            attempts += results
+            failed = [r for r in results if r.status != "ok"]
+            Console.detail(f"recon:  {len(results)} units, ok {len(results) - len(failed)}, failed {len(failed)}")
+            for r in failed:
+                Console.detail(f"  failed {r.key}: {r.stop_reason} {r.error}".rstrip())
+            phase_done(prefix, f"{len(results)} units" + (f" ({len(failed)} failed)" if failed else "")
+                       + f", +{count_rows('entrypoints', "WHERE source = 'llm'")} entrypoints, "
+                       f"+{count_rows('taint_paths', "WHERE source = 'llm'")} taint paths", t)
+
+        # [3/5] audit: recon 다음, 라우트 핸들러별 통제 사실. --skip-recon 이면 함께 건너뛴다
+        prefix, t = phase_prefix(3, PHASES, "audit"), time.monotonic()
+        if args.skip_recon:
+            Console.line(prefix + "skipped")
+        else:
+            stage = "audit"
+            results = asyncio.run(run_with_status(AuditorAgent.run_async(AgentOrchestrator.WORKERS["auditor"]),
+                                                  render_audit, prefix, t))
+            attempts += results
+            detail_units("auditor", results)
+            failed = [r for r in results if r.status != "ok"]
+            total = sum(len(u.function_ids) for u in AuditorAgent.select_units())
+            phase_done(prefix, f"{len(results)} units" + (f" ({len(failed)} failed)" if failed else "")
+                       + f", {count_rows('control')}/{total} handlers recorded", t)
+
+        # [4/5] hacking: identifier 큐 적재 후 세 에이전트 동시 실행
+        counts = QueueManager.load_identifier(extensive=args.extensive_defense_check)
+        Console.detail("identifier queue: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
+        prefix, t = phase_prefix(4, PHASES, "hacking"), time.monotonic()
+        if args.skip_lv2:
+            Console.line(prefix + "skipped")
+            Console.line(phase_prefix(5, PHASES, "report") + "skipped")
+        else:
+            stage = "lv2"
+            results = asyncio.run(run_with_status(AgentOrchestrator.run_async(), render_hacking, prefix, t))
+            for name, rs in results.items():
+                attempts += rs
+                detail_units(name, rs)
+            status = hypothesis_counts()
+            merged = count_rows("merged_hypothesis", "WHERE status = 'merged'")
+            Console.detail("hypotheses: " + ", ".join(f"{s} {status.get(s, 0)}"
+                                                      for s in ("success", "abandoned", "open", "superseded"))
+                           + f", merged {merged}")
+            phase_done(prefix, f"hypotheses {sum(status.values())} (confirmed {status.get('success', 0)}, "
+                       f"abandoned {status.get('abandoned', 0)})", t)
+
+            # [5/5] report: Reporter (Lv2 루프 밖. db 는 run_dir/map.sqlite 그대로)
+            prefix = phase_prefix(5, PHASES, "report")
+            if args.skip_report:
+                Console.line(prefix + "skipped")
+            else:
+                stage = "reporter"
+                out = run_reporter(prefix)
+                attempts += [out["group"], *out["write"]]
+        print_summary(started, attempts, hacking=not args.skip_lv2, reported=not args.skip_lv2 and not args.skip_report)
+    except (InitializeFailedError, CodeQLError, LLMConfigError) as e:
+        Console.error(f"{type(e).__name__}: {e}")
+        return 1
+    # FATAL_STATUS (401, 402). recon 은 큐가 없어 처음부터 다시. Lv2 큐 항목은 pending / running 으로 남아 있다
+    except ProviderError as e:
+        if stage in ("recon", "audit"):
+            Console.error(f"{type(e).__name__}: {e}. {stage} stopped; rerun from the start")
+        elif stage == "reporter":
+            Console.error(f"{type(e).__name__}: {e}. reporter stopped; rerun with --report-only "
+                          f"{StaticInitializer.run_dir}")
+        else:
+            Console.error(f"{type(e).__name__}: {e}. lv2 stopped; queue items left pending/running "
+                          f"(QueueManager.recover on the next run)")
+        return 1
+    finally:
+        StaticInitializer.shutdown()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
