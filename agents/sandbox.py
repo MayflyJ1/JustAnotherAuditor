@@ -44,7 +44,7 @@ class ExecResult:
 class Sandbox:
     network_none: bool = False                     # --exec-network-none. run 단계만 --network none
     semaphore: Optional[asyncio.Semaphore] = None
-    images: set[str] = set()                       # 이번 실행에서 만든 태그. 실행 끝에 remove_images
+    images: set[str] = set()                       # 지우지 못한 태그. execute 가 run 뒤 지우고, 남은 것은 실행 끝에 remove_images
 
     def __init__(self, *a, **kw) -> None:
         raise RuntimeError("Sandbox is a non-instance class")
@@ -99,6 +99,15 @@ class Sandbox:
                                                   stderr=asyncio.subprocess.DEVNULL)
         await rm.wait()
 
+    # run 종료 후 (성공, 실패, timeout, 취소) 바로 삭제
+    @classmethod
+    async def _remove_image(cls, tag: str) -> None:
+        rm = await asyncio.create_subprocess_exec("docker", "image", "rm", "-f", tag,
+                                                  stdout=asyncio.subprocess.DEVNULL,
+                                                  stderr=asyncio.subprocess.DEVNULL)
+        await rm.wait()
+        cls.images.discard(tag)
+
     # timeout 이나 취소 (FATAL_STATUS 로 TaskGroup 이 worker 를 취소, Ctrl-C) 면 프로세스 kill, run 은 컨테이너도 삭제
     @classmethod
     async def _run_step(cls, step: str, cmd: list[str], timeout: int, log_dir: Path,
@@ -147,9 +156,12 @@ class Sandbox:
                 return ExecResult(build, None)
             cls.images.add(tag)
             net = ["--network", "none"] if cls.network_none else []
-            run = await cls._run_step("run", [
-                "docker", "run", "--rm", "--name", tag, "--memory", MEMORY, "--cpus", CPUS, *net, tag],
-                RUN_TIMEOUT, log_dir, container=tag)
+            try:
+                run = await cls._run_step("run", [
+                    "docker", "run", "--rm", "--name", tag, "--memory", MEMORY, "--cpus", CPUS, *net, tag],
+                    RUN_TIMEOUT, log_dir, container=tag)
+            finally:
+                await cls._remove_image(tag)
         return ExecResult(build, run)
 
     # 실행 끝에 한꺼번에 삭제 함수. 없는 이미지는 무시
