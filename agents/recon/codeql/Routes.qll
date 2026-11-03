@@ -1,7 +1,8 @@
 /**
  * HTTP route handlers found syntactically from decorators (FastAPI/Flask style)
  * and from class registrations (Flask-RESTful add_resource, Flask add_url_rule
- * with as_view), whether or not CodeQL models the framework. Shared by entrypoints.ql and
+ * with as_view), Django URL patterns (path, re_path, url) and DRF router.register,
+ * whether or not CodeQL models the framework. Shared by entrypoints.ql and
  * taintpaths.ql so both use the same definition of a route.
  *
  * Purely syntactic on purpose: false positives (e.g. `@cache.get`) are accepted,
@@ -40,6 +41,13 @@ predicate routeHandler(Function f, string method, string route) {
     method = meth.getName() and
     method = routeMethod() and
     route = routeText(deco.getArg(0))
+  )
+  or
+  // Django `path("<route>", <view function>)`: function views, @api_view included
+  exists(Call reg, Expr view |
+    djangoPath(reg, route, view) and
+    refersToFunction(view, f) and
+    method = "route"
   )
   or
   exists(Call deco, Attribute meth |
@@ -91,13 +99,100 @@ private predicate registeredClass(Class c, string route) {
   )
 }
 
-/** Holds if `f` is an HTTP method defined directly in a registered class (inherited methods are not followed). */
+/** Holds if `e` names class `c`: a `Name` (see `namesClass`) or `<module>.<Class>` (any class of that name). */
+private predicate refersToClass(Expr e, Class c) {
+  namesClass(e.(Name), c)
+  or
+  c.getName() = e.(Attribute).getName()
+}
+
+/** Holds if `e` names module-level function `f`: a `Name` (same module first, else any) or `<module>.<function>`. */
+private predicate refersToFunction(Expr e, Function f) {
+  f.getScope() instanceof Module and
+  (
+    exists(Name n | n = e and f.getName() = n.getId() |
+      f.getEnclosingModule() = n.getEnclosingModule()
+      or
+      not exists(Function local |
+        local.getScope() = n.getEnclosingModule() and local.getName() = n.getId()
+      )
+    )
+    or
+    f.getName() = e.(Attribute).getName()
+  )
+}
+
+/** Holds if `reg` is Django `path`/`re_path`/`url("<route>", view, ...)`; `view` is the second argument or `view=`. */
+private predicate djangoPath(Call reg, string route, Expr view) {
+  [reg.getFunc().(Name).getId(), reg.getFunc().(Attribute).getName()] in ["path", "re_path", "url"] and
+  route = reg.getArg(0).(StringLiteral).getText() and
+  view = [reg.getArg(1), keywordValue(reg, "view")]
+}
+
+/**
+ * Holds if class `c` is a Django/DRF view registered at the literal URL `route`:
+ * `<router>.register("<prefix>", C)` (DRF, also `prefix=`, `viewset=`), or `path("<route>", C.as_view(...))`.
+ * The literal prefix is required, so `admin.site.register(Model, ...)` is not a route.
+ */
+private predicate djangoClass(Class c, string route) {
+  exists(Call reg, Attribute a |
+    a = reg.getFunc() and
+    a.getName() = "register" and
+    route = [reg.getArg(0), keywordValue(reg, "prefix")].(StringLiteral).getText() and
+    refersToClass([reg.getArg(1), keywordValue(reg, "viewset")], c)
+  )
+  or
+  exists(Call reg, Call asView, Attribute av |
+    djangoPath(reg, route, asView) and
+    av = asView.getFunc() and
+    av.getName() = "as_view" and
+    refersToClass(av.getObject(), c)
+  )
+}
+
+/** Holds if `a` is `c` or a base class of `c` defined in the source (DRF access control often lives in project mixins). */
+private predicate ancestorOrSelf(Class c, Class a) {
+  a = c
+  or
+  exists(Class b | refersToClass(c.getABase(), b) and b != c and ancestorOrSelf(b, a))
+}
+
+/** DRF/Django view methods that handle a request or scope its objects (`get_queryset`, `get_object`, `perform_*`). */
+private string djangoViewMethod() {
+  result in [
+      "get", "post", "put", "delete", "patch", "head", "options", "list", "create", "retrieve",
+      "update", "partial_update", "destroy", "get_queryset", "get_object", "perform_create",
+      "perform_update", "perform_destroy"
+    ]
+}
+
+/** Holds if `f` is a DRF extra action: decorated with `@action(...)` or `@action`. */
+private predicate isDrfAction(Function f) {
+  exists(Expr d | d = f.getADecorator() |
+    d.(Call).getFunc().(Name).getId() = "action" or
+    d.(Call).getFunc().(Attribute).getName() = "action" or
+    d.(Name).getId() = "action"
+  )
+}
+
+/**
+ * Holds if `f` is an HTTP method defined directly in a registered Flask class (inherited methods are not followed),
+ * or a view method of a Django/DRF view class or of its base classes in the source.
+ */
 predicate classRouteHandler(Function f, string method, string route) {
   exists(Class c |
     registeredClass(c, route) and
     f = c.getAMethod() and
     method = f.getName() and
     method in ["get", "post", "put", "delete", "patch", "head", "options"]
+  )
+  or
+  exists(Class c, Class a |
+    djangoClass(c, route) and
+    ancestorOrSelf(c, a) and
+    f = a.getAMethod() and
+    method = f.getName() and
+    (method = djangoViewMethod() or isDrfAction(f))
   )
 }
 
