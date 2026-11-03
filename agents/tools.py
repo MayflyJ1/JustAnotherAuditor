@@ -196,6 +196,10 @@ def _grep_files(root: Path, allowed: tuple[Path, ...], pattern: str, path_glob: 
         rx = re.compile(pattern)
     except re.error as exc:
         raise ToolError(f"invalid regex: {exc}") from None
+    # 절대 경로 glob에 NotImplementedError. 컨테이너 경로 사용하는 경우 등.
+    if Path(path_glob).is_absolute():
+        raise ToolError(f"path_glob must be relative to the root; absolute paths, such as files inside "
+                        f"the PoC container or the Python standard library, cannot be searched: {path_glob}")
     files = _list_target_files(root, allowed, path_glob, max_file_bytes) if cached else \
         _list_files(root, allowed, path_glob, max_file_bytes)
     # 사전 검사: 파일 전체에 매치가 없으면 줄 단위 검사 생략. 줄 단위 매치는 전체 문자열에서도 매치되므로 결과 동일
