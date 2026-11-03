@@ -1,5 +1,6 @@
 # 에이전트 공용 툴들
 # 파일 툴은 target 하위만 (poc 읽기 툴은 호출한 쪽이 정한 root 하위만), query_map 은 SELECT 만. 모든 실행은 로그로.
+import asyncio
 import functools
 import os
 import re
@@ -20,6 +21,11 @@ MAX_MATCHES = 200           # grep 최대 매칭 수
 MAX_ENTRIES = 500           # list_dir 최대 항목 수
 MAX_ROWS = 200              # query_map 최대 행 수
 MAX_FILE_BYTES = 2_000_000  # grep 대상 파일 크기 상한
+TARGET_CACHE_FILES = 20_000 # 대상 저장소 파일 내용 캐시 상한 (파일 수)
+TARGET_CACHE_GLOBS = 4_096  # 대상 저장소 glob 결과 캐시 상한 (패턴 수)
+# 파일 전체와 줄 단위에서 뜻이 달라지는 토큰. 패턴에 있으면 grep 의 파일 단위 사전 검사를 하지 않는다
+# (splitlines 는 \u2028, \x0c 등에서도 나누지만 정규식의 ^, $ 는 \n 만 줄 경계로 본다)
+PER_LINE_TOKENS = ("^", "$", "\\A", "\\Z", "(?=", "(?!", "(?<")
 
 _ALLOWED_SQL = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION,
                 sqlite3.SQLITE_RECURSIVE}
@@ -75,12 +81,15 @@ def log_async_tool(fn: Callable) -> LoggedAsyncTool:
 
 
 # 동기 툴의 비동기판. import 시 1회 생성. wraps 로 시그니처, docstring 을 복사해 스키마와 인자 검증이 원본과 같다
-# 본문은 원본 동기 함수를 그대로 호출하므로 실행 중 이벤트 루프를 막는다
-def make_async(tool: LoggedTool) -> LoggedAsyncTool:
+# in_thread=False: 본문을 루프 스레드에서 그대로 호출해 실행 중 루프를 막는다 (LiteConnector 공유 연결을 쓰는 db 쓰기 툴)
+# in_thread=True: asyncio.to_thread 로 기본 스레드 풀에서 (파일과 자기 연결만 쓰는 읽기 툴). 툴 로그는 LoggedAsyncTool.call 이 루프 스레드에서 남긴다
+def make_async(tool: LoggedTool, in_thread: bool = False) -> LoggedAsyncTool:
     fn = tool.func
 
     @functools.wraps(fn)
     async def afn(*args, **kwargs):
+        if in_thread:
+            return await asyncio.to_thread(fn, *args, **kwargs)
         return fn(*args, **kwargs)
 
     return LoggedAsyncTool(afn)
@@ -108,13 +117,34 @@ def resolve_target(path: str) -> Path:
     return _resolve_under(root, path, "target")
 
 
+def load_lines(p: Path) -> list[str]:
+    return p.read_text(encoding="utf-8", errors="replace").splitlines()
+
+
+# 대상 저장소 파일 내용 캐시: (전체 문자열, 줄 목록). grep 마다 같은 파일 수백 개를 다시 읽고 디코딩하는 비용 절감
+@functools.lru_cache(maxsize=TARGET_CACHE_FILES)
+def _load_content_cached(p: Path, mtime_ns: int, size: int) -> tuple[str, tuple[str, ...]]:
+    text = p.read_text(encoding="utf-8", errors="replace")
+    return text, tuple(text.splitlines())
+
+
+def load_target_content(p: Path) -> tuple[str, tuple[str, ...]]:
+    st = p.stat()
+    return _load_content_cached(p, st.st_mtime_ns, st.st_size)
+
+
+def load_target_lines(p: Path) -> tuple[str, ...]:
+    return load_target_content(p)[1]
+
+
 # read_file, read_poc_file 본문. 줄 번호를 붙여 start..end (최대 MAX_LINES 줄)
-def _read_lines(p: Path, path: str, start: int, end: int) -> str:
+# cached: 대상 저장소 파일만 (poc 파일은 실행 중에 바뀌므로)
+def _read_lines(p: Path, path: str, start: int, end: int, cached: bool = False) -> str:
     if not p.is_file():
         raise ToolError(f"not a file: {path}")
     start = max(1, start)
     end = min(end, start + MAX_LINES - 1)
-    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    lines = load_target_lines(p) if cached else load_lines(p)
     if start > len(lines):
         raise ToolError(f"{path} has {len(lines)} lines")
     body = "\n".join(f"{i}\t{lines[i - 1]}" for i in range(start, min(end, len(lines)) + 1))
@@ -141,7 +171,7 @@ def read_file(path: str, start: int = 1, end: int = 200) -> str:
         start: First line to read (1-based, inclusive).
         end: Last line to read (inclusive). At most 400 lines per call.
     """
-    return _read_lines(resolve_target(path), path, start, end)
+    return _read_lines(resolve_target(path), path, start, end, cached=True)
 
 
 @log_tool
@@ -155,24 +185,30 @@ def grep(pattern: str, path_glob: str = "**/*.py") -> str:
     root = StaticInitializer.target_path
     if root is None:
         raise ToolError("target not initialized")
-    return _grep_files(root, (root,), pattern, path_glob, MAX_FILE_BYTES)
+    return _grep_files(root, (root,), pattern, path_glob, MAX_FILE_BYTES, cached=True)
 
 
 # grep, grep_poc 본문. root 기준 glob 중 resolve 결과가 allowed 안에 있는 파일만. max_file_bytes=None 이면 크기 제한 없음
+# cached: 대상 저장소 파일만 (poc 파일은 실행 중에 바뀌므로)
 def _grep_files(root: Path, allowed: tuple[Path, ...], pattern: str, path_glob: str,
-                max_file_bytes: int | None) -> str:
+                max_file_bytes: int | None, cached: bool = False) -> str:
     try:
         rx = re.compile(pattern)
     except re.error as exc:
         raise ToolError(f"invalid regex: {exc}") from None
+    files = _list_target_files(root, allowed, path_glob, max_file_bytes) if cached else \
+        _list_files(root, allowed, path_glob, max_file_bytes)
+    # 사전 검사: 파일 전체에 매치가 없으면 줄 단위 검사 생략. 줄 단위 매치는 전체 문자열에서도 매치되므로 결과 동일
+    prefilter = cached and not any(t in pattern for t in PER_LINE_TOKENS)
     out, total = [], 0
-    for f in sorted(root.glob(path_glob)):
-        rf = f.resolve()
-        if (not any(rf.is_relative_to(r) for r in allowed) or not rf.is_file()
-                or (max_file_bytes is not None and rf.stat().st_size > max_file_bytes)):
-            continue
-        rel = Path(os.path.relpath(os.path.normpath(f), root)).as_posix()
-        for i, line in enumerate(rf.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+    for rel, rf in files:
+        if cached:
+            text, lines = load_target_content(rf)
+            if prefilter and rx.search(text) is None:
+                continue
+        else:
+            lines = load_lines(rf)
+        for i, line in enumerate(lines, 1):
             if rx.search(line):
                 total += 1
                 if len(out) < MAX_MATCHES:
@@ -180,6 +216,26 @@ def _grep_files(root: Path, allowed: tuple[Path, ...], pattern: str, path_glob: 
     if total > len(out):
         out.append(f"[{total} matches, showing first {MAX_MATCHES}]")
     return _clip("\n".join(out) if out else "no matches")
+
+
+# grep 대상 파일: root 기준 glob 중 resolve 결과가 allowed 안에 있고 크기 상한 이하인 파일. (root 기준 상대 경로, 절대 경로)
+def _list_files(root: Path, allowed: tuple[Path, ...], path_glob: str,
+                max_file_bytes: int | None) -> list[tuple[str, Path]]:
+    files = []
+    for f in sorted(root.glob(path_glob)):
+        rf = f.resolve()
+        if (not any(rf.is_relative_to(r) for r in allowed) or not rf.is_file()
+                or (max_file_bytes is not None and rf.stat().st_size > max_file_bytes)):
+            continue
+        files.append((Path(os.path.relpath(os.path.normpath(f), root)).as_posix(), rf))
+    return files
+
+
+# 대상 저장소의 glob 결과 캐시. 실행 중 대상 저장소의 파일 구성은 바뀌지 않는다는 전제 (내용 변경은 내용 캐시 키가 잡음)
+@functools.lru_cache(maxsize=TARGET_CACHE_GLOBS)
+def _list_target_files(root: Path, allowed: tuple[Path, ...], path_glob: str,
+                       max_file_bytes: int | None) -> tuple[tuple[str, Path], ...]:
+    return tuple(_list_files(root, allowed, path_glob, max_file_bytes))
 
 
 @log_tool
@@ -236,7 +292,7 @@ def query_map(sql: str) -> str:
 
 
 READ_TOOLS = [read_file, grep, list_dir, query_map]
-READ_TOOLS_ASYNC = [make_async(t) for t in READ_TOOLS]
+READ_TOOLS_ASYNC = [make_async(t, in_thread=True) for t in READ_TOOLS]
 
 
 # PoC 디렉터리 읽기 툴. root 는 호출한 쪽이 정한다 (Hacker: poc_currdir 전체, Reviewer: 제출된 attempt 디렉터리)
