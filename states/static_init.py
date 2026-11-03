@@ -194,15 +194,38 @@ class StaticInitializer:
         cls.run_dir = run
         cls.poc_currdir = run / "poc"
         cls.db_path = run / "map.sqlite"
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        logs, n = run / f"logs_report_{stamp}", 1
-        while logs.exists():
-            n += 1
-            logs = run / f"logs_report_{stamp}_{n}"
-        cls.log_currdir = logs
-        LogStore.init(logs)
+        cls.init_side_logstore(run, "logs_report")
         cls.init_llm()
         cls.init_db()
+
+    # --resume RUN_DIR: FATAL_STATUS 로 멈춘 실행의 db (RUN_DIR/map.sqlite) 와 poc 로 Lv2 부터 다시
+    # codeql, 새 run_dir 없음. 정책은 같은 규칙으로 다시 읽고 사본 (RUN_DIR/policy) 은 그대로. 로그는 RUN_DIR/logs_resume_<UTC>/
+    @classmethod
+    def init_resume(cls, run_dir: Path) -> None:
+        run = Path(run_dir).resolve()
+        if not (run / "map.sqlite").is_file():
+            raise InitializeFailedError(f"no map.sqlite in {run}")
+        cls.init_target()
+        cls.init_policy()
+        cls.init_skills()
+        cls.run_dir = run
+        cls.poc_currdir = run / "poc"
+        cls.db_path = run / "map.sqlite"
+        cls.init_side_logstore(run, "logs_resume")
+        cls.init_llm()
+        cls.init_db()
+        cls.init_sandbox()
+
+    # 지난 실행에 다시 붙을 때의 로그 디렉터리 RUN_DIR/<prefix>_<UTC>[_n]/ (기존 logs/ 의 순번 이름과 겹치지 않고 원래 로그를 보존)
+    @classmethod
+    def init_side_logstore(cls, run: Path, prefix: str) -> None:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        logs, n = run / f"{prefix}_{stamp}", 1
+        while logs.exists():
+            n += 1
+            logs = run / f"{prefix}_{stamp}_{n}"
+        cls.log_currdir = logs
+        LogStore.init(logs)
 
     # run_dir/logs/
     @classmethod

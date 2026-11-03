@@ -144,6 +144,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="리포트 언어. 자유 문자열 그대로 Reporter 에 전달 (기본: English)")
     ap.add_argument("--report-only", type=Path, default=None, metavar="RUN_DIR",
                     help="지난 실행 디렉터리 (results/<target>/<UTC>) 의 map.sqlite 와 poc 로 Reporter 만 다시 실행")
+    ap.add_argument("--resume", type=Path, default=None, metavar="RUN_DIR",
+                    help="Lv2 에서 멈춘 실행 디렉터리 (results/<target>/<UTC>) 를 이어서 실행. 지도, recon, audit 은 다시 하지 않는다")
     ap.add_argument("--workers", action="append", default=[], type=agent_count(WORKER_AGENTS), metavar="AGENT=N",
                     help=f"에이전트별 동시 대화 수. 반복 지정 (기본: {AgentOrchestrator.WORKERS})")
     ap.add_argument("--max-iterations", action="append", default=[], type=agent_count(ITERATION_AGENTS),
@@ -196,15 +198,16 @@ def describe_policy() -> str:
     return ", ".join(parts) or "none"
 
 
-def print_header(report_only: bool) -> None:
+# mode: "" (새 실행), "report only", "resume"
+def print_header(mode: str = "") -> None:
     Console.line(f"AutoCVE  {StaticInitializer.target_path.name}")
-    Console.line(f"  run     {show_path(StaticInitializer.run_dir)}" + (" (report only)" if report_only else ""))
+    Console.line(f"  run     {show_path(StaticInitializer.run_dir)}" + (f" ({mode})" if mode else ""))
     Console.line(f"  policy  {describe_policy()}")
     # --verbose: 지금까지의 절대 경로 줄
     Console.detail(f"target: {StaticInitializer.target_path}")
     Console.detail(f"db:     {StaticInitializer.db_path}")
     Console.detail(f"run:    {StaticInitializer.run_dir}")
-    if not report_only:
+    if not mode:
         Console.detail(f"codeql: {StaticInitializer.codeql_currdir}")
     Console.detail("policy: " + (", ".join(str(s.path) for s in SecurityPolicy.sources) or "none"))
     Console.line()
@@ -345,6 +348,10 @@ def print_summary(started: float, attempts: list, hacking: bool, reported: bool)
 
 REPORT_ONLY_CONFLICTS = (("db", "--db"), ("out_dir", "--out-dir"), ("reuse_codeql", "--reuse-codeql"),
                          ("skip_recon", "--skip-recon"), ("skip_lv2", "--skip-lv2"), ("skip_report", "--skip-report"))
+# --resume: 지도, recon, audit, 큐 적재에만 쓰이는 옵션 (조용히 무시하면 적용됐다고 착각할 수 있다)
+RESUME_CONFLICTS = (("db", "--db"), ("out_dir", "--out-dir"), ("reuse_codeql", "--reuse-codeql"), ("exclude", "--exclude"),
+                    ("skip_recon", "--skip-recon"), ("skip_lv2", "--skip-lv2"),
+                    ("extensive_defense_check", "--extensive-defense-check"), ("report_only", "--report-only"))
 
 
 # --report-only: 함께 줄 수 없는 옵션은 오류 (조용히 무시하면 다른 db 를 쓴다고 착각할 수 있다)
@@ -362,7 +369,7 @@ def main_report_only(args: argparse.Namespace) -> int:
     try:
         StaticInitializer.init_report_only(args.report_only)
         restore_logging = install_logging(StaticInitializer.log_currdir / "python.log", Console.verbose)
-        print_header(report_only=True)
+        print_header("report only")
         LLMClient.get_profile(ReporterAgent.NODE).read_api_key()
         out = run_reporter(phase_prefix(1, 1, "report"))
         print_summary(started, [out["group"], *out["write"]], hacking=False, reported=True)
@@ -384,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
     Console.verbose = args.verbose
     restore = apply_tuning(args)
     try:
-        if args.report_only is not None:
+        if args.report_only is not None and args.resume is None:   # 둘 다 주면 main_run 의 충돌 검사가 알린다
             return main_report_only(args)
         return main_run(args)
     finally:
@@ -392,6 +399,12 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def main_run(args: argparse.Namespace) -> int:
+    resume = args.resume is not None
+    if resume:
+        bad = [flag for attr, flag in RESUME_CONFLICTS if getattr(args, attr) not in (None, False, [])]
+        if bad:
+            Console.error(f"{bad[0]} cannot be used with --resume")
+            return 1
 
     StaticInitializer.target_path = args.target
     StaticInitializer.out_root = (args.out_dir if args.out_dir is not None
@@ -409,13 +422,18 @@ def main_run(args: argparse.Namespace) -> int:
     restore_logging = lambda: None
     try:
         stage = "init"
-        StaticInitializer.init_all()
+        if resume:
+            StaticInitializer.init_resume(args.resume)
+        else:
+            StaticInitializer.init_all()
         restore_logging = install_logging(StaticInitializer.log_currdir / "python.log", Console.verbose)
-        print_header(report_only=False)
+        print_header("resume" if resume else "")
+        if resume and not count_rows("queue", "WHERE name = 'identifier'"):
+            raise InitializeFailedError(f"identifier queue not loaded in {StaticInitializer.db_path}; rerun from the start")
 
         # 사전 키 누락 검사
         # 키 누락은 codeql 오래걸리니까 그 전에 실패시키기
-        if not args.skip_recon:
+        if not args.skip_recon and not resume:
             LLMClient.get_profile(ReconAgent.NODE).read_api_key()
             LLMClient.get_profile(AuditorAgent.NODE).read_api_key()
         if not args.skip_lv2:
@@ -428,26 +446,28 @@ def main_run(args: argparse.Namespace) -> int:
 
         # [1/5] map: codeql (동기라 시작 줄만), db 구축. db 통계는 --verbose
         prefix, t = phase_prefix(1, PHASES, "map"), time.monotonic()
-        if not args.reuse_codeql:
+        if not resume and not args.reuse_codeql:
             Console.status(prefix + "codeql running...")
             run_codeql(StaticInitializer.target_path, StaticInitializer.codeql_currdir,
                        ram=args.ram, max_paths=args.max_paths, exclude=StaticInitializer.exclude)
-        Console.status(prefix + "building map...")
-        if Console.verbose:
-            Console.clear_status()
-            build_db(StaticInitializer.codeql_currdir)
-        else:
-            with contextlib.redirect_stdout(io.StringIO()):
+        if not resume:
+            Console.status(prefix + "building map...")
+            if Console.verbose:
+                Console.clear_status()
                 build_db(StaticInitializer.codeql_currdir)
-        phase_done(prefix, f"codeql {'reused' if args.reuse_codeql else 'ran'}, {format_count(count_rows('files'))} files, "
+            else:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    build_db(StaticInitializer.codeql_currdir)
+        mode = "resumed" if resume else f"codeql {'reused' if args.reuse_codeql else 'ran'}"
+        phase_done(prefix, f"{mode}, {format_count(count_rows('files'))} files, "
                    f"{format_count(count_rows('functions'))} functions, {format_count(count_rows('entrypoints'))} "
                    f"entrypoints, {format_count(count_rows('sinkable'))} sinks, "
                    f"{format_count(count_rows('taint_paths'))} taint paths", t)
 
         # [2/5] recon. 단위 실패는 종료 코드에 반영하지 않는다 (recon_unit 로그에 기록)
         prefix, t = phase_prefix(2, PHASES, "recon"), time.monotonic()
-        if args.skip_recon:
-            Console.line(prefix + "skipped")
+        if args.skip_recon or resume:
+            Console.line(prefix + ("skipped (resume)" if resume else "skipped"))
         else:
             stage = "recon"
             results = asyncio.run(run_with_status(ReconAgent.run_async(AgentOrchestrator.WORKERS["recon"]),
@@ -463,8 +483,8 @@ def main_run(args: argparse.Namespace) -> int:
 
         # [3/5] audit: recon 다음, 라우트 핸들러별 통제 사실. --skip-recon 이면 함께 건너뛴다
         prefix, t = phase_prefix(3, PHASES, "audit"), time.monotonic()
-        if args.skip_recon:
-            Console.line(prefix + "skipped")
+        if args.skip_recon or resume:
+            Console.line(prefix + ("skipped (resume)" if resume else "skipped"))
         else:
             stage = "audit"
             results = asyncio.run(run_with_status(AuditorAgent.run_async(AgentOrchestrator.WORKERS["auditor"]),
@@ -476,9 +496,13 @@ def main_run(args: argparse.Namespace) -> int:
             phase_done(prefix, f"{len(results)} units" + (f" ({len(failed)} failed)" if failed else "")
                        + f", {count_rows('control')}/{total} handlers recorded", t)
 
-        # [4/5] hacking: identifier 큐 적재 후 세 에이전트 동시 실행
-        counts = QueueManager.load_identifier(extensive=args.extensive_defense_check)
-        Console.detail("identifier queue: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
+        # [4/5] hacking: identifier 큐 적재 후 세 에이전트 동시 실행. resume 이면 큐는 그대로, 중단 때 running 이던 항목만 pending 으로
+        if resume:
+            Console.detail(f"resume: recovered {QueueManager.recover()} running queue items, "
+                           f"{count_rows('queue', "WHERE status = 'pending'")} pending")
+        else:
+            counts = QueueManager.load_identifier(extensive=args.extensive_defense_check)
+            Console.detail("identifier queue: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
         prefix, t = phase_prefix(4, PHASES, "hacking"), time.monotonic()
         if args.skip_lv2:
             Console.line(prefix + "skipped")
@@ -509,7 +533,7 @@ def main_run(args: argparse.Namespace) -> int:
     except (InitializeFailedError, CodeQLError, LLMConfigError) as e:
         Console.error(f"{type(e).__name__}: {e}")
         return 1
-    # FATAL_STATUS (401, 402). recon 은 큐가 없어 처음부터 다시. Lv2 큐 항목은 pending / running 으로 남아 있다
+    # FATAL_STATUS (401, 402). recon 은 큐가 없어 처음부터 다시. Lv2 큐 항목은 pending / running 으로 남아 --resume 으로 이어간다
     except ProviderError as e:
         if stage in ("recon", "audit"):
             Console.error(f"{type(e).__name__}: {e}. {stage} stopped; rerun from the start")
@@ -517,8 +541,7 @@ def main_run(args: argparse.Namespace) -> int:
             Console.error(f"{type(e).__name__}: {e}. reporter stopped; rerun with --report-only "
                           f"{StaticInitializer.run_dir}")
         else:
-            Console.error(f"{type(e).__name__}: {e}. lv2 stopped; queue items left pending/running "
-                          f"(QueueManager.recover on the next run)")
+            Console.error(f"{type(e).__name__}: {e}. lv2 stopped; rerun with --resume {StaticInitializer.run_dir}")
         return 1
     finally:
         StaticInitializer.shutdown()
