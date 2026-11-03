@@ -4,9 +4,11 @@
 # 스레드 없이 asyncio task 로 다시 그린다 (run_with_status). 동기 구간 (codeql, db 구축) 은 시작 줄만
 import asyncio
 import contextlib
-import shutil
+import logging
+import os
 import sys
 import time
+from pathlib import Path
 from typing import Awaitable, Callable, TypeVar
 
 STATUS_SEC = 1.0
@@ -35,21 +37,67 @@ def format_tokens(n: int) -> str:
     return str(n)
 
 
+# COLUMNS, stdout, stderr, 제어 터미널 (/dev/tty) 순. tee 로 stdout, stderr 가 파이프여도 실제 터미널 폭. 모두 없으면 80
 def get_width() -> int:
-    return shutil.get_terminal_size((80, 24)).columns
+    env = os.environ.get("COLUMNS", "")
+    if env.isdigit() and int(env) > 0:
+        return int(env)
+    for stream in (sys.__stdout__, sys.__stderr__):
+        try:
+            return os.get_terminal_size(stream.fileno()).columns
+        except (AttributeError, ValueError, OSError):
+            pass
+    try:
+        with open("/dev/tty") as tty:
+            return os.get_terminal_size(tty.fileno()).columns
+    except OSError:
+        return 80
 
 
-# 왼쪽 내용과 오른쪽 경과 시간을 폭 - 1 (줄바꿈 방지) 에 맞춘다. 넘치면 왼쪽 가운데를 "..." 로 줄인다
-# truncate=False (결과 줄): 넘쳐도 자르지 않고 두 칸 띄워 잇는다 (결과는 남아야 해서. 줄임은 제자리 갱신하는 상태 줄에만)
-def fit(left: str, right: str, width: int, truncate: bool = True) -> str:
+# 결과 줄: 왼쪽 내용과 오른쪽 경과 시간을 폭 - 1 (줄바꿈 방지) 에 맞춘다. 넘치면 자르지 않고 두 칸 띄워 잇는다
+def fit(left: str, right: str, width: int) -> str:
     avail = width - 1
     if len(left) + 1 + len(right) <= avail:
         return left + " " * (avail - len(left) - len(right)) + right
-    if not truncate:
-        return left + "  " + right
-    keep = max(avail - len(right) - 1 - 3, 0)
-    head, tail = keep - keep // 2, keep // 2
-    return left[:head] + "..." + (left[-tail:] if tail else "") + " " + right
+    return left + "  " + right
+
+
+# 상태 줄: variants 는 render 가 준 형식 (자세한 것부터). 가운데를 자르지 않는다 (가운데 수가 안 보이게 된다)
+# 넘치면 경과 시간을 먼저 빼고, 그다음 짧은 형식. 그래도 넘치면 끝을 자른다 (줄바꿈되면 제자리 갱신이 윗줄을 못 지운다)
+def fit_status(prefix: str, variants: list[str], right: str, width: int) -> str:
+    avail = width - 1
+    if len(prefix + variants[0]) + 1 + len(right) <= avail:
+        return fit(prefix + variants[0], right, width)
+    for v in variants:
+        if len(prefix + v) <= avail:
+            return prefix + v
+    return (prefix + variants[-1])[:avail]
+
+
+# 서드파티 logger (asyncio, anthropic 등) 출력. 처리기가 없으면 Python 이 stderr 로 내보내 상태 줄 사이에 traceback 이 섞인다
+# 파일에는 항상, 화면 (stderr) 에는 --verbose 일 때만. 반환: 처리기를 떼는 함수
+class ConsoleLogHandler(logging.Handler):
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            Console.error(self.format(record))
+        except Exception:
+            self.handleError(record)
+
+
+def install_logging(path: Path, verbose: bool) -> Callable[[], None]:
+    root = logging.getLogger()
+    handlers: list[logging.Handler] = [logging.FileHandler(path, encoding="utf-8", delay=True)]   # 기록이 있을 때만 파일 생성
+    if verbose:
+        handlers.append(ConsoleLogHandler())
+    for h in handlers:
+        h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        root.addHandler(h)
+
+    def restore() -> None:
+        for h in handlers:
+            root.removeHandler(h)
+            h.close()
+    return restore
 
 
 class Console:
@@ -107,10 +155,11 @@ class Console:
 
 
 # coro 를 기다리는 동안 STATUS_SEC 마다 prefix + render() 와 경과 시간 (started 기준, time.monotonic) 을 상태 줄에
-async def run_with_status(coro: Awaitable[T], render: Callable[[], str], prefix: str, started: float) -> T:
+# render 는 형식 목록 (자세한 것부터. fit_status)
+async def run_with_status(coro: Awaitable[T], render: Callable[[], list[str]], prefix: str, started: float) -> T:
     async def draw() -> None:
         while True:
-            Console.status(fit(prefix + render(), format_duration(time.monotonic() - started), get_width()))
+            Console.status(fit_status(prefix, render(), format_duration(time.monotonic() - started), get_width()))
             await asyncio.sleep(STATUS_SEC)
 
     task = asyncio.create_task(draw())

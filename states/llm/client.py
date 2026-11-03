@@ -318,28 +318,33 @@ class LLMClient:
                     runner = client.beta.messages.tool_runner(
                         messages=list(history), tools=tools, **cls._build_kwargs(profile, system, max_tokens))
                     last = None
-                    it = aiter(runner)
-                    while True:
-                        if last is None or last.stop_reason == "tool_use":
-                            if responses and len(responses) >= max_iterations:
-                                return AgentResult(responses[-1], responses, len(responses), "max_iterations")
-                            if cls.before_call is not None:
-                                cls.before_call(node, task_key)
-                        started = time.monotonic()
-                        try:
-                            message = await anext(it)
-                        except StopAsyncIteration:
-                            break
-                        except anthropic.APIError as exc:
-                            raise _make_provider_error(_redact(exc), responses, getattr(exc, "status_code", None)) from None
-                        except MALFORMED_RESPONSE_ERRORS as exc:
-                            raise _make_provider_error(f"malformed provider response: {type(exc).__name__}", responses) from None
-                        last = cls._record(node, task_key, message, time.monotonic() - started)
-                        responses.append(last)
-                        history.append({"role": "assistant", "content": message.content})
-                        tool_response = await runner.generate_tool_call_response()
-                        if tool_response is not None:
-                            history.append(tool_response)
+                    # 중간에 빠져나가면 (max_iterations, 오류, 취소) runner 의 generator 를 직접 닫는다
+                    # 닫지 않으면 asyncio.run 종료 시 정리되면서 "error occurred during closing of asynchronous generator" 를 낸다
+                    # SDK 에 공개 close 가 없어 _iterator 사용 (anthropic==1.11.0, llm_test RunnerCloseTest)
+                    try:
+                        while True:
+                            if last is None or last.stop_reason == "tool_use":
+                                if responses and len(responses) >= max_iterations:
+                                    return AgentResult(responses[-1], responses, len(responses), "max_iterations")
+                                if cls.before_call is not None:
+                                    cls.before_call(node, task_key)
+                            started = time.monotonic()
+                            try:
+                                message = await anext(runner)
+                            except StopAsyncIteration:
+                                break
+                            except anthropic.APIError as exc:
+                                raise _make_provider_error(_redact(exc), responses, getattr(exc, "status_code", None)) from None
+                            except MALFORMED_RESPONSE_ERRORS as exc:
+                                raise _make_provider_error(f"malformed provider response: {type(exc).__name__}", responses) from None
+                            last = cls._record(node, task_key, message, time.monotonic() - started)
+                            responses.append(last)
+                            history.append({"role": "assistant", "content": message.content})
+                            tool_response = await runner.generate_tool_call_response()
+                            if tool_response is not None:
+                                history.append(tool_response)
+                    finally:
+                        await runner._iterator.aclose()
                     if last is None:
                         raise _make_provider_error("tool runner returned no message", responses)
                     if last.stop_reason != "pause_turn":

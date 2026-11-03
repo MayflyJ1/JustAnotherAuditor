@@ -24,7 +24,8 @@ from states.db.db import LiteConnector
 from states.llm.client import REFUSAL, LLMClient, LLMConfigError, ProviderError
 from states.poc_paths import format_poc_dir
 from states.queue import QueueManager
-from states.console import Console, fit, format_count, format_duration, format_tokens, get_width, run_with_status
+from states.console import (Console, fit, format_count, format_duration, format_tokens, get_width, install_logging,
+                            run_with_status)
 from states.security_policy import SecurityPolicy
 from states.static_init import StaticInitializer, InitializeFailedError
 
@@ -177,7 +178,7 @@ def phase_prefix(n: int, total: int, name: str) -> str:
 
 
 def phase_done(prefix: str, body: str, started: float) -> None:
-    Console.line(fit(prefix + body, format_duration(time.monotonic() - started), get_width(), truncate=False))
+    Console.line(fit(prefix + body, format_duration(time.monotonic() - started), get_width()))
 
 
 # 현재 디렉터리 기준 상대 경로, 밖이면 절대 경로
@@ -218,31 +219,34 @@ def hypothesis_counts() -> dict[str, int]:
         "SELECT status, COUNT(*) AS n FROM hypothesis GROUP BY status")}
 
 
-def render_recon() -> str:
-    return f"units {ReconAgent.units_done}/{ReconAgent.units_total}"
+# 상태 줄 형식 목록 (자세한 것부터. console.fit_status)
+def render_recon() -> list[str]:
+    return [f"units {ReconAgent.units_done}/{ReconAgent.units_total}"]
 
 
-def render_audit() -> str:
-    return f"units {AuditorAgent.units_done}/{AuditorAgent.units_total}"
+def render_audit() -> list[str]:
+    return [f"units {AuditorAgent.units_done}/{AuditorAgent.units_total}"]
 
 
-def render_hacking() -> str:
+# hyp 가설 수, ok 확인, ab 포기 | id identifier, hk hacker, rv reviewer 진행 수 (+대기 수). 두 번째는 대기 수를 뺀 형식
+def render_hacking() -> list[str]:
     h = hypothesis_counts()
     q: dict[tuple[str, str], int] = {(r["name"], r["status"]): r["n"] for r in LiteConnector.query(
         "SELECT name, status, COUNT(*) AS n FROM queue WHERE status IN ('pending', 'running') GROUP BY name, status")}
-    agents = []
-    for name, queue in (("identifier", "identifier"), ("hacker", "hacker"), ("reviewer", "review")):
-        waiting = q.get((queue, "pending"), 0)
-        agents.append(f"{name} {q.get((queue, 'running'), 0)}" + (f" (+{waiting} queued)" if waiting else ""))
-    return (f"hypotheses {sum(h.values())} (confirmed {h.get('success', 0)}, abandoned {h.get('abandoned', 0)}) | "
-            + " | ".join(agents))
+    head = f"hyp {sum(h.values())} ok {h.get('success', 0)} ab {h.get('abandoned', 0)}"
+    full, short = [head], [head]
+    for name, queue in (("id", "identifier"), ("hk", "hacker"), ("rv", "review")):
+        running, waiting = q.get((queue, "running"), 0), q.get((queue, "pending"), 0)
+        full.append(f"{name} {running}" + (f" (+{waiting})" if waiting else ""))
+        short.append(f"{name} {running}")
+    return [" | ".join(full), " | ".join(short)]
 
 
-def render_report() -> str:
+def render_report() -> list[str]:
     if ReporterAgent.stage != "writing":
-        return "grouping..."
+        return ["grouping..."]
     done = count_rows("queue", "WHERE name = 'report' AND status IN ('done', 'failed')")
-    return f"writing {done}/{count_rows('queue', "WHERE name = 'report'")}"
+    return [f"writing {done}/{count_rows('queue', "WHERE name = 'report'")}"]
 
 
 # --verbose: 에이전트별 단위 수와 실패 목록 (지금까지의 요약 줄)
@@ -354,8 +358,10 @@ def main_report_only(args: argparse.Namespace) -> int:
     StaticInitializer.models_path = args.models
     StaticInitializer.security_policy_paths = tuple(args.security_policy)
     StaticInitializer.report_lang = args.report_lang
+    restore_logging = lambda: None
     try:
         StaticInitializer.init_report_only(args.report_only)
+        restore_logging = install_logging(StaticInitializer.log_currdir / "python.log", Console.verbose)
         print_header(report_only=True)
         LLMClient.get_profile(ReporterAgent.NODE).read_api_key()
         out = run_reporter(phase_prefix(1, 1, "report"))
@@ -368,6 +374,7 @@ def main_report_only(args: argparse.Namespace) -> int:
         return 1
     finally:
         StaticInitializer.shutdown()
+        restore_logging()
     return 0
 
 
@@ -399,9 +406,11 @@ def main_run(args: argparse.Namespace) -> int:
     StaticInitializer.report_lang = args.report_lang
     started = time.monotonic()
     attempts: list = []          # 모든 대화 시도 결과 (최종 요약의 실패 수)
+    restore_logging = lambda: None
     try:
         stage = "init"
         StaticInitializer.init_all()
+        restore_logging = install_logging(StaticInitializer.log_currdir / "python.log", Console.verbose)
         print_header(report_only=False)
 
         # 사전 키 누락 검사
@@ -513,6 +522,7 @@ def main_run(args: argparse.Namespace) -> int:
         return 1
     finally:
         StaticInitializer.shutdown()
+        restore_logging()
     return 0
 
 

@@ -2,6 +2,7 @@
 # LLM 개입 x
 # 초기화는 StaticInitializer.init_sandbox()
 import asyncio
+import contextlib
 import subprocess
 import time
 from dataclasses import dataclass
@@ -90,7 +91,15 @@ class Sandbox:
             parts.append(f"{head}\n{body}")
         return "\n".join(parts)
 
-    # timeout 이면 프로세스 kill. run 은 client 를 죽여도 컨테이너가 남으므로 docker rm -f
+    # client 를 죽여도 컨테이너는 남으므로 docker rm -f
+    @staticmethod
+    async def _remove_container(container: str) -> None:
+        rm = await asyncio.create_subprocess_exec("docker", "rm", "-f", container,
+                                                  stdout=asyncio.subprocess.DEVNULL,
+                                                  stderr=asyncio.subprocess.DEVNULL)
+        await rm.wait()
+
+    # timeout 이나 취소 (FATAL_STATUS 로 TaskGroup 이 worker 를 취소, Ctrl-C) 면 프로세스 kill, run 은 컨테이너도 삭제
     @classmethod
     async def _run_step(cls, step: str, cmd: list[str], timeout: int, log_dir: Path,
                         container: Optional[str] = None) -> StepResult:
@@ -106,10 +115,14 @@ class Sandbox:
             await proc.wait()
             out = b""
             if container is not None:
-                rm = await asyncio.create_subprocess_exec("docker", "rm", "-f", container,
-                                                          stdout=asyncio.subprocess.DEVNULL,
-                                                          stderr=asyncio.subprocess.DEVNULL)
-                await rm.wait()
+                await cls._remove_container(container)
+        except asyncio.CancelledError:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            await proc.wait()
+            if container is not None:
+                await cls._remove_container(container)
+            raise
         output = cls.wrap_lines((out or b"").decode("utf-8", errors="replace"))
         exit_code = None if timed_out else proc.returncode
         seconds = round(time.monotonic() - started, 1)
