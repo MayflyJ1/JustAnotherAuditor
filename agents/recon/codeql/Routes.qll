@@ -11,7 +11,26 @@
 import python
 import semmle.python.dataflow.new.DataFlow
 
-/** Holds if `f` is decorated with `<x>.<method>(...)`; `route` is the literal first argument, or "". */
+/** A method name that registers a route when called on a router or app. */
+private string routeMethod() {
+  result in [
+      "get", "post", "put", "delete", "patch", "head", "options", "route", "websocket",
+      "api_route", "add_api_route"
+    ]
+}
+
+/** Gets the literal text of `e`, or "" if `e` is not a string literal. */
+private string routeText(Expr e) {
+  result = e.(StringLiteral).getText()
+  or
+  not e instanceof StringLiteral and result = ""
+}
+
+/**
+ * Holds if `f` is decorated with `<x>.<method>(...)`; `route` is the literal first argument, or "".
+ * Also a wrapper decorator `<wrap>(<x>.<method>, "/path", ...)` that registers the route itself
+ * (e.g. romm `protected_route(router.get, "/roms", scopes)`); `route` is then the second argument.
+ */
 predicate routeHandler(Function f, string method, string route) {
   classRouteHandler(f, method, route)
   or
@@ -19,15 +38,16 @@ predicate routeHandler(Function f, string method, string route) {
     deco = f.getADecorator() and
     meth = deco.getFunc() and
     method = meth.getName() and
-    method in [
-        "get", "post", "put", "delete", "patch", "head", "options", "route", "websocket",
-        "api_route", "add_api_route"
-      ] and
-    (
-      route = deco.getArg(0).(StringLiteral).getText()
-      or
-      not deco.getArg(0) instanceof StringLiteral and route = ""
-    )
+    method = routeMethod() and
+    route = routeText(deco.getArg(0))
+  )
+  or
+  exists(Call deco, Attribute meth |
+    deco = f.getADecorator() and
+    meth = deco.getArg(0) and
+    method = meth.getName() and
+    method = routeMethod() and
+    route = routeText(deco.getArg(1))
   )
 }
 
