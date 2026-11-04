@@ -99,14 +99,50 @@ private predicate registeredClass(Class c, string route) {
   )
 }
 
-/** Holds if `e` names class `c`: a `Name` (see `namesClass`) or `<module>.<Class>` (any class of that name). */
+/**
+ * Gets the dotted module name that `n` is bound to by an import in its module:
+ * `from a.b import m` / `from . import m` gives "a.b.m", `import a.b as m` gives "a.b".
+ */
+private string importedModule(Name n) {
+  exists(Alias al |
+    al.getAsname().(Name).getId() = n.getId() and
+    al.getAsname().getEnclosingModule() = n.getEnclosingModule()
+  |
+    exists(ImportMember im | im = al.getValue() |
+      result = im.getModule().(ImportExpr).getImportedModuleName() + "." + im.getName()
+    )
+    or
+    result = al.getValue().(ImportExpr).getImportedModuleName()
+  )
+}
+
+/**
+ * Holds if `<module>.<name>` in `a` resolves to a definition in `m`: `<module>` is imported from `m`.
+ * Same-name classes or functions in other modules (wger `admin_notes.ListView`, `contract.ListView`) are not mixed.
+ */
+private predicate attributeModule(Attribute a, Module m) {
+  // exact module name, or the imported name is a dotted suffix of it (source root spelled differently)
+  exists(string name | name = importedModule(a.getObject()) |
+    m.getName() = name or m.getName().matches("%." + name)
+  )
+}
+
+/**
+ * Holds if `e` names class `c`: a `Name` (see `namesClass`) or `<module>.<Class>`.
+ * `<module>.<Class>` is the class in the imported module; if no source class matches that way
+ * (unresolved import, or a module name CodeQL spells differently), any class of that name.
+ */
 private predicate refersToClass(Expr e, Class c) {
   namesClass(e.(Name), c)
   or
-  c.getName() = e.(Attribute).getName()
+  exists(Attribute a | a = e and c.getName() = a.getName() |
+    attributeModule(a, c.getEnclosingModule())
+    or
+    not exists(Class r | r.getName() = a.getName() and attributeModule(a, r.getEnclosingModule()))
+  )
 }
 
-/** Holds if `e` names module-level function `f`: a `Name` (same module first, else any) or `<module>.<function>`. */
+/** Holds if `e` names module-level function `f`: a `Name` (same module first, else any) or `<module>.<function>` (see below). */
 private predicate refersToFunction(Expr e, Function f) {
   f.getScope() instanceof Module and
   (
@@ -118,7 +154,16 @@ private predicate refersToFunction(Expr e, Function f) {
       )
     )
     or
-    f.getName() = e.(Attribute).getName()
+    // `<module>.<function>`: the function in the imported module, else any of that name (as in refersToClass)
+    exists(Attribute a | a = e and f.getName() = a.getName() |
+      attributeModule(a, f.getEnclosingModule())
+      or
+      not exists(Function r |
+        r.getScope() instanceof Module and
+        r.getName() = a.getName() and
+        attributeModule(a, r.getEnclosingModule())
+      )
+    )
   )
 }
 
@@ -157,12 +202,17 @@ private predicate ancestorOrSelf(Class c, Class a) {
   exists(Class b | refersToClass(c.getABase(), b) and b != c and ancestorOrSelf(b, a))
 }
 
-/** DRF/Django view methods that handle a request or scope its objects (`get_queryset`, `get_object`, `perform_*`). */
+/**
+ * DRF/Django view methods that handle a request or scope its objects (`get_queryset`, `get_object`, `perform_*`),
+ * and Django class-based view hooks that run per request (`dispatch` holds the permission checks of many
+ * projects, wger gym views; `form_valid` saves, `get_form`/`get_initial`/`get_context_data` read objects).
+ */
 private string djangoViewMethod() {
   result in [
       "get", "post", "put", "delete", "patch", "head", "options", "list", "create", "retrieve",
       "update", "partial_update", "destroy", "get_queryset", "get_object", "perform_create",
-      "perform_update", "perform_destroy"
+      "perform_update", "perform_destroy", "dispatch", "form_valid", "get_form", "get_form_kwargs",
+      "get_initial", "get_context_data", "test_func", "has_permission"
     ]
 }
 
