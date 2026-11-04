@@ -64,13 +64,37 @@ private Expr keywordValue(Call call, string name) {
   exists(Keyword k | k = call.getAKeyword() and k.getArg() = name and result = k.getValue())
 }
 
-/** Holds if `n` names class `c`: a class of that name in the same module, else any class of that name. */
+/**
+ * Gets the module that `n` is imported from by `from <module> import <n>` (or `... import X as <n>`) in its module.
+ * Relative imports are resolved (`from .views import C` gives "<package>.views").
+ */
+private string importedFrom(Name n) {
+  exists(Alias al, ImportMember im |
+    al.getAsname().(Name).getId() = n.getId() and
+    al.getAsname().getEnclosingModule() = n.getEnclosingModule() and
+    im = al.getValue() and
+    result = im.getModule().(ImportExpr).getImportedModuleName()
+  )
+}
+
+/**
+ * Holds if `n` names class `c`: a class of that name in the same module; else, if `n` is imported
+ * with `from <module> import`, the class in that module or its submodules (so `from django.views.generic
+ * import ListView` names no source class, not every source class called `ListView`); else any class of that name.
+ */
 private predicate namesClass(Name n, Class c) {
   c.getName() = n.getId() and
   (
     c.getEnclosingModule() = n.getEnclosingModule()
     or
-    not exists(Class local | local.getName() = n.getId() and local.getEnclosingModule() = n.getEnclosingModule())
+    not exists(Class local | local.getName() = n.getId() and local.getEnclosingModule() = n.getEnclosingModule()) and
+    (
+      exists(string m | m = importedFrom(n) |
+        c.getEnclosingModule().getName() = m or c.getEnclosingModule().getName().matches(m + ".%")
+      )
+      or
+      not exists(importedFrom(n))
+    )
   )
 }
 
