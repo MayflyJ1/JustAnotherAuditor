@@ -65,6 +65,17 @@ private Expr keywordValue(Call call, string name) {
 }
 
 /**
+ * Holds if module `mod` is module `m` or one of its submodules. `m` may be a dotted suffix of the name CodeQL
+ * gives `mod` (source root spelled differently, e.g. `src.app.views` for `app.views`).
+ */
+bindingset[m]
+private predicate inModule(Module mod, string m) {
+  exists(string n | n = mod.getName() |
+    n = m or n.matches(m + ".%") or n.matches("%." + m) or n.matches("%." + m + ".%")
+  )
+}
+
+/**
  * Gets the module that `n` is imported from by `from <module> import <n>` (or `... import X as <n>`) in its module.
  * Relative imports are resolved (`from .views import C` gives "<package>.views").
  */
@@ -89,9 +100,7 @@ private predicate namesClass(Name n, Class c) {
     or
     not exists(Class local | local.getName() = n.getId() and local.getEnclosingModule() = n.getEnclosingModule()) and
     (
-      exists(string m | m = importedFrom(n) |
-        c.getEnclosingModule().getName() = m or c.getEnclosingModule().getName().matches(m + ".%")
-      )
+      inModule(c.getEnclosingModule(), importedFrom(n))
       or
       not exists(importedFrom(n))
     )
@@ -142,10 +151,10 @@ private string importedModule(Name n) {
 
 /**
  * Holds if `<module>.<name>` in `a` resolves to a definition in `m`: `<module>` is imported from `m`.
- * Same-name classes or functions in other modules (wger `admin_notes.ListView`, `contract.ListView`) are not mixed.
+ * Exact module, or `<module>`'s import path is a dotted suffix of the module name. Same-name classes or functions
+ * in other modules (wger `admin_notes.ListView`, `contract.ListView`) are not mixed.
  */
 private predicate attributeModule(Attribute a, Module m) {
-  // exact module name, or the imported name is a dotted suffix of it (source root spelled differently)
   exists(string name | name = importedModule(a.getObject()) |
     m.getName() = name or m.getName().matches("%." + name)
   )
@@ -153,8 +162,9 @@ private predicate attributeModule(Attribute a, Module m) {
 
 /**
  * Holds if `e` names class `c`: a `Name` (see `namesClass`) or `<module>.<Class>`.
- * `<module>.<Class>` is the class in the imported module; if no source class matches that way
- * (unresolved import, or a module name CodeQL spells differently), any class of that name.
+ * `<module>.<Class>` is the class in the imported module. If `<module>` is imported from a library
+ * (`from django.views import generic`), it names no source class. Only a `<module>` not bound by an
+ * import falls back to any class of that name.
  */
 private predicate refersToClass(Expr e, Class c) {
   namesClass(e.(Name), c)
@@ -162,7 +172,7 @@ private predicate refersToClass(Expr e, Class c) {
   exists(Attribute a | a = e and c.getName() = a.getName() |
     attributeModule(a, c.getEnclosingModule())
     or
-    not exists(Class r | r.getName() = a.getName() and attributeModule(a, r.getEnclosingModule()))
+    not exists(importedModule(a.getObject()))
   )
 }
 
@@ -175,18 +185,20 @@ private predicate refersToFunction(Expr e, Function f) {
       or
       not exists(Function local |
         local.getScope() = n.getEnclosingModule() and local.getName() = n.getId()
+      ) and
+      (
+        // `from <module> import f`: only that module or its submodules (library imports name no source function)
+        inModule(f.getEnclosingModule(), importedFrom(n))
+        or
+        not exists(importedFrom(n))
       )
     )
     or
-    // `<module>.<function>`: the function in the imported module, else any of that name (as in refersToClass)
+    // `<module>.<function>`: the function in the imported module (same rule as refersToClass)
     exists(Attribute a | a = e and f.getName() = a.getName() |
       attributeModule(a, f.getEnclosingModule())
       or
-      not exists(Function r |
-        r.getScope() instanceof Module and
-        r.getName() = a.getName() and
-        attributeModule(a, r.getEnclosingModule())
-      )
+      not exists(importedModule(a.getObject()))
     )
   )
 }
