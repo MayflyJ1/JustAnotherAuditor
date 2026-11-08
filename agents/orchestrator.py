@@ -3,6 +3,7 @@
 # 큐가 비면 POLL_SEC 마다 다시 확인
 import asyncio
 
+from agents.base_image import BaseImageManager
 from agents.hacker.hacker_agent import HackerAgent
 from agents.identifier.identifier_agent import IdentifierAgent
 from agents.reviewer.reviewer_agent import ReviewerAgent
@@ -63,6 +64,7 @@ class AgentOrchestrator:
                 else:
                     await asyncio.sleep(POLL_SEC)
 
+        await BaseImageManager.resume_builds()   # 끝나지 않은 base 빌드 (resume), docker 에서 지워진 base
         try:
             async with asyncio.TaskGroup() as tg:
                 for name in cls.AGENTS:
@@ -71,5 +73,7 @@ class AgentOrchestrator:
         except* ProviderError as eg:
             raise eg.exceptions[0] from None
         finally:
+            await BaseImageManager.cancel_builds()
+            BaseImageManager.write_usage()
             await Sandbox.remove_images()
         return results

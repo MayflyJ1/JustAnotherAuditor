@@ -160,6 +160,7 @@ class SessionStatus:
     finished: bool = False
     exec_actor: str = "hacker"            # 실행 로그 디렉터리 이름 (hacker | review<k>, states/poc_paths)
     exec_seq: int = 0                     # 이 대화의 execute_poc 횟수
+    last_build_ok: bool = False           # 마지막 실행의 build 가 exit 0 (Hacker submit 의 base 이미지 등록 조건)
 
 
 # before_call(node, task_key) -> None

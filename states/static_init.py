@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 
 from agents.recon.codeql.run import OUTPUTS, normalize_exclude, read_codescanning_exclude
 import agents.sandbox as sdbx
+from agents.base_image import BaseImageManager
 from agents.sandbox import Sandbox
 from states.db.db import LiteConnector
 from states.llm.budget import BudgetLedger
@@ -94,6 +95,7 @@ class StaticInitializer:
         cls.init_llm()
         cls.init_db()
         cls.init_sandbox()
+        cls.init_base_image()
 
     @classmethod
     def init_target(cls) -> None:
@@ -215,6 +217,7 @@ class StaticInitializer:
         cls.init_llm()
         cls.init_db()
         cls.init_sandbox()
+        cls.init_base_image()
 
     # 지난 실행에 다시 붙을 때의 로그 디렉터리 RUN_DIR/<prefix>_<UTC>[_n]/ (기존 logs/ 의 순번 이름과 겹치지 않고 원래 로그를 보존)
     @classmethod
@@ -285,6 +288,13 @@ class StaticInitializer:
         Sandbox.semaphore = asyncio.Semaphore(cls.docker_concurrency or sdbx.SANDBOX_CONCURRENCY)
         Sandbox.images = set()
 
+    # run_dir/base/ (agents/base_image). resume 이면 index.json 을 다시 읽음. 빌드는 orchestrator 가 루프 안에서
+    @classmethod
+    def init_base_image(cls) -> None:
+        if cls.run_dir is None or cls.target_path is None:
+            raise InitializeFailedError("run_dir")
+        BaseImageManager.init(cls.run_dir, cls.target_path)
+
     # 초기화 상태 확인
     @classmethod
     def is_finished(cls) -> dict[str, bool]:
@@ -335,6 +345,7 @@ class StaticInitializer:
         cls.skills_path, cls.skills = SKILLS_DIR, []
         SecurityPolicy.sources = []
         Sandbox.network_none, Sandbox.semaphore, Sandbox.images = False, None, set()
+        BaseImageManager.reset()
         LLMClient.profiles, LLMClient.routing = {}, {}
         LLMClient.before_call = LLMClient.on_response = None
         # BudgetLedger.per_task_tokens, BudgetLedger.price_table = {}, {}

@@ -16,7 +16,7 @@ Your job is to build a reproducible proof of concept for that one hypothesis, ru
 
 Write every file with `write_poc_file` into the current attempt directory. The directory is the docker build context. It must contain:
 
-- `Dockerfile`: the environment. The target repository is available as the build context named `target`; copy it with `COPY --from=target . /target`. Install the dependencies the target needs and run as a non-root user where the target allows it. The image's `CMD` runs `run.sh`.
+- `Dockerfile`: the environment. The target repository is available as the build context named `target`; copy it with `COPY --from=target . /target`. Install the dependencies the target needs and run as a non-root user where the target allows it. If the unit input lists base images, you may start from one that fits instead (`FROM <tag>`): it already contains /target and the installed dependencies. The image's `CMD` runs `run.sh`.
 - `run.sh`: runs inside the container. Starts the target (for a server, start it in the background and wait until it answers), then runs the proof of concept against it.
 - The proof-of-concept code itself (for example `poc.py`).
 

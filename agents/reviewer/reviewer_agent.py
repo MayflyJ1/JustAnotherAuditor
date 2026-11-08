@@ -1,8 +1,7 @@
 # Reviewer 에이전트. 성공 판정
 # 단위 = review 큐 항목 하나 = 제출된 PoC 하나 (<hid>:<attempt>) 에 대한 대화 1회
-# 실행, 판정 툴 (approve, reject). 판정은 이 대화에서 직접 실행한 뒤에만 (Hacker 의 실행 결과를 믿지 않는다)
+# 실행, 판정 툴 (approve, reject). 판정은 이 대화에서 직접 실행한 뒤에만 (Hacker 의 실행 결과를 믿지 않음)
 # ReviewerAgent (단위, summarize, run_unit, run_async). 입력은 제출된 poc 디렉터리와 README 뿐
-#   hypothesis, failure 테이블, Hacker 의 대화와 툴 로그는 주지 않는다
 import asyncio
 import json
 import os
@@ -14,6 +13,7 @@ from pathlib import Path
 from anthropic.lib.tools import ToolError
 
 import agents.sandbox as sdbx
+from agents.base_image import BaseImageManager
 from agents.identifier.identifier_agent import CERTAINTY
 from agents.sandbox import Sandbox
 from agents.skills import build_skill_read_tools, format_skill_catalog
@@ -179,6 +179,7 @@ class ReviewerAgent:
             "(the Dockerfile copies it with `COPY --from=target . /target`).\n"
             f"Run step network: {network}",
             "## Files\n" + ("\n".join(files) if files else "(none)"),
+            *([s] if (s := BaseImageManager.format_reviewer_section(d / "Dockerfile")) else []),
             "## README.md (written by the proof-of-concept author; claims, not evidence)\n"
             + (_clip(readme.read_text(encoding="utf-8", errors="replace")) if readme.is_file() else "(missing)"),
             format_policy_section(StaticInitializer.target_path),

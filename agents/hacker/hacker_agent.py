@@ -12,6 +12,7 @@ from anthropic.lib.tools import ToolError
 
 import agents.sandbox as sdbx
 from agents.auditor.auditor_agent import CONTROLS_SQL
+from agents.base_image import BaseImageManager
 from agents.identifier.identifier_agent import CERTAINTY, ROUTE_SQL
 from agents.recon.recon_agent import ReconAgent
 from agents.sandbox import Sandbox
@@ -93,6 +94,7 @@ def build_poc_tools(status: SessionStatus) -> list[LoggedAsyncTool]:
                                        f"{sdbx.IMAGE_PREFIX}-{status.hypothesis_id}-{status.attempt}", log_dir)
         status.executed_seq = seq
         status.last_exec_ref = (result.run or result.build).log_ref
+        status.last_build_ok = result.build.exit_code == 0
         return Sandbox.format_result(result, log_dir.relative_to(StaticInitializer.poc_currdir).as_posix())
 
     async def submit_poc(summary: str) -> str:
@@ -112,6 +114,12 @@ def build_poc_tools(status: SessionStatus) -> list[LoggedAsyncTool]:
             QueueManager.finish(status.queue_id)
             QueueManager.enqueue("review", "poc", key)
         status.finished = True
+        # 실행에 성공한 PoC 의 설치 부분을 base 후보로 (실패해도 submit 은 그대로)
+        if status.last_build_ok:
+            try:
+                await BaseImageManager.register(root / "Dockerfile", format_poc_dir(status.hypothesis_id, status.attempt))
+            except Exception as exc:  # noqa: BLE001
+                LogStore.put({"source": key, "error": repr(exc)}, kind="base_image")
         return f"Proof of concept submitted for review. {FINISHED}"
 
     async def give_up(cause: str, fail_descr: str, certainty: str, cvss: float) -> str:
@@ -190,6 +198,7 @@ class HackerAgent:
             "The target repository is the docker build context named \"target\": "
             "copy it in the Dockerfile with `COPY --from=target . /target`.\n"
             f"Run step network: {network}",
+            *([s] if (s := BaseImageManager.format_hacker_section()) else []),
             table("Hypothesis", f"""
                 SELECT h.id, h.root_id, h.origin, h.descr, h.certainty, h.cvss, h.taint_path_id, {ROUTE_SQL},
                        h.control_id, h.missing_check

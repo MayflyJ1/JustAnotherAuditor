@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from agents.dockerfile_parser import read_from_image
 from states.logstore import LogStore
 
 SANDBOX_CONCURRENCY = 8        # 동시 execute 기본 상한
@@ -111,7 +112,7 @@ class Sandbox:
     # timeout 이나 취소 (FATAL_STATUS 로 TaskGroup 이 worker 를 취소, Ctrl-C) 면 프로세스 kill, run 은 컨테이너도 삭제
     @classmethod
     async def _run_step(cls, step: str, cmd: list[str], timeout: int, log_dir: Path,
-                        container: Optional[str] = None) -> StepResult:
+                        container: Optional[str] = None, extra: Optional[dict] = None) -> StepResult:
         started = time.monotonic()
         proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE,
                                                     stderr=asyncio.subprocess.STDOUT)
@@ -139,19 +140,23 @@ class Sandbox:
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path.write_text(output, encoding="utf-8")
         ref = LogStore.put({"step": step, "cmd": cmd, "exit_code": exit_code, "timed_out": timed_out,
-                            "seconds": seconds, "log_path": str(log_path)}, kind="exec")
+                            "seconds": seconds, "log_path": str(log_path), **(extra or {})}, kind="exec")
         return StepResult(step, exit_code, timed_out, output, seconds, ref, log_path)
 
     # poc_dir 를 빌드 컨텍스트로, target 은 이름 붙은 컨텍스트 (Dockerfile: COPY --from=target)로 넘기는 함수
     # 실행 명령은 Dockerfile 의 CMD. 호스트 볼륨 마운트, --privileged 없음. 출력 전문은 log_dir 의 build.log, run.log
+    # exec 로그의 from: Dockerfile 첫 FROM (base 이미지 사용 여부 측정용, agents/base_image)
     @classmethod
     async def execute(cls, poc_dir: Path, target: Path, tag: str, log_dir: Path) -> ExecResult:
         if cls.semaphore is None:
             raise RuntimeError("Sandbox is not initialized")
+        dockerfile = poc_dir / "Dockerfile"
+        extra = {"from": read_from_image(dockerfile.read_text(encoding="utf-8", errors="replace"))
+                 if dockerfile.is_file() else None}
         async with cls.semaphore:
             build = await cls._run_step("build", [
                 "docker", "build", "--progress=plain", "-t", tag,
-                "--build-context", f"target={target}", str(poc_dir)], BUILD_TIMEOUT, log_dir)
+                "--build-context", f"target={target}", str(poc_dir)], BUILD_TIMEOUT, log_dir, extra=extra)
             if build.exit_code != 0:
                 return ExecResult(build, None)
             cls.images.add(tag)
@@ -159,10 +164,28 @@ class Sandbox:
             try:
                 run = await cls._run_step("run", [
                     "docker", "run", "--rm", "--name", tag, "--memory", MEMORY, "--cpus", CPUS, *net, tag],
-                    RUN_TIMEOUT, log_dir, container=tag)
+                    RUN_TIMEOUT, log_dir, container=tag, extra=extra)
             finally:
                 await cls._remove_image(tag)
         return ExecResult(build, run)
+
+    # base 이미지 빌드 (run 없음). 남겨 두는 이미지라 images 에 넣지 않는다. semaphore 한 칸
+    @classmethod
+    async def build(cls, context: Path, target: Path, tag: str, log_dir: Path,
+                    extra: Optional[dict] = None) -> StepResult:
+        if cls.semaphore is None:
+            raise RuntimeError("Sandbox is not initialized")
+        async with cls.semaphore:
+            return await cls._run_step("build", [
+                "docker", "build", "--progress=plain", "-t", tag,
+                "--build-context", f"target={target}", str(context)], BUILD_TIMEOUT, log_dir, extra=extra)
+
+    @staticmethod
+    async def has_image(tag: str) -> bool:
+        proc = await asyncio.create_subprocess_exec("docker", "image", "inspect", tag,
+                                                    stdout=asyncio.subprocess.DEVNULL,
+                                                    stderr=asyncio.subprocess.DEVNULL)
+        return await proc.wait() == 0
 
     # 실행 끝에 한꺼번에 삭제 함수. 없는 이미지는 무시
     @classmethod
