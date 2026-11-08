@@ -16,6 +16,7 @@ from states.logstore import LogStore
 from states.static_init import StaticInitializer
 
 GROUP_MAX = 8
+ALL_HANDLER_ROUTES = 3   # 전체 핸들러 목록에 보이는 핸들러당 route 수
 SEGMENT = re.compile(r"/*([A-Za-z0-9]+)")
 # control 열 값 범위
 AUTH_REQUIREMENTS = ("public", "login", "role", "unknown")
@@ -168,20 +169,28 @@ class AuditorAgent:
                 FROM peer_groups g WHERE g.id IN (SELECT group_id FROM peers WHERE function_id IN ({marks}))
                 ORDER BY g.id""", fids),
         ]
+        # 비교용 전체 목록은 모든 단위 입력에 들어가므로 짧게
         unit_of = {f: u.key for u in cls.select_units() for f in u.function_ids}
+        routes: dict[int, list[str]] = {}
+        for r in LiteConnector.query("""
+                SELECT DISTINCT function_id, route FROM entrypoints WHERE kind LIKE 'http_route:%'
+                ORDER BY function_id, route"""):
+            routes.setdefault(r["function_id"], []).append(r["route"])
         rows = LiteConnector.query("""
-            SELECT fn.id AS function_id, fn.qualname, f.path || ':' || fn.start_line AS location,
-                   (SELECT group_concat(e.route, '; ') FROM entrypoints e
-                    WHERE e.function_id = fn.id AND e.kind LIKE 'http_route:%') AS routes,
-                   (SELECT group_concat(DISTINCT d.kind || ' ' || d.descr) FROM defense_sites ds
-                    JOIN defense d ON d.id = ds.defense_id WHERE ds.function_id = fn.id) AS map_defenses
+            SELECT fn.id AS function_id, fn.qualname, f.path || ':' || fn.start_line AS location
             FROM functions fn JOIN files f ON f.id = fn.file_id
             WHERE fn.id IN (SELECT function_id FROM entrypoints WHERE kind LIKE 'http_route:%')
             ORDER BY f.path, fn.start_line""")
-        lines = ["function_id\tqualname\tlocation\troutes\tunit\tmap_defenses"] + [
-            f"{r['function_id']}\t{r['qualname']}\t{r['location']}\t{r['routes']}\t{unit_of.get(r['function_id'])}\t"
-            f"{r['map_defenses'] or '-'}" for r in rows]
-        parts.append(f"## All route handlers in the application ({len(rows)})\n" + "\n".join(lines))
+
+        def show_routes(fid: int) -> str:
+            rs = routes.get(fid, [])
+            more = len(rs) - ALL_HANDLER_ROUTES
+            return "; ".join(rs[:ALL_HANDLER_ROUTES]) + (f" (+{more} more)" if more > 0 else "")
+        lines = ["function_id\tqualname\tlocation\troutes\tunit"] + [
+            f"{r['function_id']}\t{r['qualname']}\t{r['location']}\t{show_routes(r['function_id'])}\t"
+            f"{unit_of.get(r['function_id'])}" for r in rows]
+        parts.append(f"## All route handlers in the application ({len(rows)}; first {ALL_HANDLER_ROUTES} routes "
+                     "each, query_map has the rest and the map defenses)\n" + "\n".join(lines))
         return "\n\n".join(parts)
 
     # 성공 = 단위의 핸들러를 모두 기록. ProviderError 는 실패로 기록하고 다음 단위로. FATAL_STATUS 는 로그 후 raise
