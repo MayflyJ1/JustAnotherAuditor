@@ -1,7 +1,9 @@
 /**
  * HTTP route handlers found syntactically from decorators (FastAPI/Flask style)
  * and from class registrations (Flask-RESTful add_resource, Flask add_url_rule
- * with as_view), Django URL patterns (path, re_path, url) and DRF router.register,
+ * with as_view, add_url_rule with the class itself as the view as indico's
+ * IndicoBlueprint does), Flask add_url_rule with a function view, Django URL
+ * patterns (path, re_path, url) and DRF router.register,
  * whether or not CodeQL models the framework. Shared by entrypoints.ql and
  * taintpaths.ql so both use the same definition of a route.
  *
@@ -50,6 +52,10 @@ predicate routeHandler(Function f, string method, string route) {
     method = "route"
   )
   or
+  // Flask `<x>.add_url_rule("<rule>", <endpoint>, <function>)` (or `view_func=`)
+  refersToFunction(addUrlRule(_, route), f) and
+  method = "route"
+  or
   exists(Call deco, Attribute meth |
     deco = f.getADecorator() and
     meth = deco.getArg(0) and
@@ -89,21 +95,52 @@ private string importedFrom(Name n) {
 }
 
 /**
+ * Gets the name that `n` has in the module it is imported from: `handler` for `from m import handler as api_handler`
+ * (indico), else the name of `n` itself.
+ */
+private string sourceName(Name n) {
+  exists(Alias al, ImportMember im |
+    al.getAsname().(Name).getId() = n.getId() and
+    al.getAsname().getEnclosingModule() = n.getEnclosingModule() and
+    im = al.getValue() and
+    result = im.getName()
+  )
+  or
+  not exists(Alias al |
+    al.getAsname().(Name).getId() = n.getId() and
+    al.getAsname().getEnclosingModule() = n.getEnclosingModule() and
+    al.getValue() instanceof ImportMember
+  ) and
+  result = n.getId()
+}
+
+/**
  * Holds if `n` names class `c`: a class of that name in the same module; else, if `n` is imported
  * with `from <module> import`, the class in that module or its submodules (so `from django.views.generic
  * import ListView` names no source class, not every source class called `ListView`); else any class of that name.
  */
 private predicate namesClass(Name n, Class c) {
-  c.getName() = n.getId() and
+  c.getName() = n.getId() and c.getEnclosingModule() = n.getEnclosingModule()
+  or
+  c.getName() = sourceName(n) and
+  not exists(Class local | local.getName() = n.getId() and local.getEnclosingModule() = n.getEnclosingModule()) and
   (
-    c.getEnclosingModule() = n.getEnclosingModule()
+    inModule(c.getEnclosingModule(), importedFrom(n))
     or
-    not exists(Class local | local.getName() = n.getId() and local.getEnclosingModule() = n.getEnclosingModule()) and
-    (
-      inModule(c.getEnclosingModule(), importedFrom(n))
-      or
-      not exists(importedFrom(n))
-    )
+    not exists(importedFrom(n))
+  )
+}
+
+/**
+ * Gets the view of `<x>.add_url_rule(<rule>, <endpoint>, <view>)` (or `rule=`, `view_func=`); `route` is the literal
+ * rule, or "" when it is built at runtime (indico `prefix + '/attachments'` in a loop).
+ */
+private Expr addUrlRule(Call reg, string route) {
+  exists(Attribute a |
+    a = reg.getFunc() and
+    a.getName() = "add_url_rule" and
+    route = routeText([reg.getArg(0), keywordValue(reg, "rule")]) and
+    result = [reg.getArg(2), keywordValue(reg, "view_func")]
   )
 }
 
@@ -180,14 +217,16 @@ private predicate refersToClass(Expr e, Class c) {
 private predicate refersToFunction(Expr e, Function f) {
   f.getScope() instanceof Module and
   (
-    exists(Name n | n = e and f.getName() = n.getId() |
-      f.getEnclosingModule() = n.getEnclosingModule()
+    exists(Name n | n = e |
+      f.getName() = n.getId() and f.getEnclosingModule() = n.getEnclosingModule()
       or
+      // `from <module> import f` (or `... import f as g`): only that module or its submodules
+      // (library imports name no source function)
+      f.getName() = sourceName(n) and
       not exists(Function local |
         local.getScope() = n.getEnclosingModule() and local.getName() = n.getId()
       ) and
       (
-        // `from <module> import f`: only that module or its submodules (library imports name no source function)
         inModule(f.getEnclosingModule(), importedFrom(n))
         or
         not exists(importedFrom(n))
@@ -201,6 +240,26 @@ private predicate refersToFunction(Expr e, Function f) {
       not exists(importedModule(a.getObject()))
     )
   )
+}
+
+/**
+ * Holds if class `c` itself is the view of `<x>.add_url_rule(...)`: blueprints that turn the class into a view
+ * (indico `IndicoBlueprint` with its `RH` request handlers). Not plain Flask, which needs `as_view`.
+ * Also a class passed to a call that builds the view (indico `_dispatch(RHEventX, RHCategoryX)` picks one per request).
+ */
+private predicate directClass(Class c, string route) {
+  refersToClass([addUrlRule(_, route), addUrlRule(_, route).(Call).getAnArg()], c)
+}
+
+/**
+ * indico `RH` request handler hooks, called in this order for each request (`RH._do_process`): `_process_args`
+ * loads objects from the URL and request, `_check_access` checks permission, `_process` (or `_process_<VERB>`) acts.
+ */
+private string rhMethod() {
+  result in [
+      "_process_args", "_check_access", "_process", "_process_GET", "_process_POST", "_process_PUT",
+      "_process_PATCH", "_process_DELETE"
+    ]
 }
 
 /** Holds if `reg` is Django `path`/`re_path`/`url("<route>", view, ...)`; `view` is the second argument or `view=`. */
@@ -220,7 +279,9 @@ private predicate djangoClass(Class c, string route) {
     a = reg.getFunc() and
     a.getName() = "register" and
     route = [reg.getArg(0), keywordValue(reg, "prefix")].(StringLiteral).getText() and
-    refersToClass([reg.getArg(1), keywordValue(reg, "viewset")], c)
+    refersToClass([reg.getArg(1), keywordValue(reg, "viewset")], c) and
+    // a router is an instance; `<Class>.register("json", JSONSerializer)` is a class-level registry (indico)
+    not refersToClass(a.getObject(), _)
   )
   or
   exists(Call reg, Call asView, Attribute av |
@@ -279,6 +340,19 @@ predicate classRouteHandler(Function f, string method, string route) {
     f = a.getAMethod() and
     method = f.getName() and
     (method = djangoViewMethod() or isDrfAction(f))
+  )
+  or
+  // the hook that runs: defined in the class or its nearest source base defining it (access checks live in
+  // shared bases such as `RHManageEventBase`; overridden hooks of further bases, e.g. the empty `RH._check_access`, do not run)
+  exists(Class c, Class a |
+    directClass(c, route) and
+    ancestorOrSelf(c, a) and
+    f = a.getAMethod() and
+    method = f.getName() and
+    method = rhMethod() and
+    not exists(Class b |
+      ancestorOrSelf(c, b) and ancestorOrSelf(b, a) and b != a and b.getAMethod().getName() = method
+    )
   )
 }
 
