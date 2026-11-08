@@ -146,6 +146,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="지난 실행 디렉터리 (results/<target>/<UTC>) 의 map.sqlite 와 poc 로 Reporter 만 다시 실행")
     ap.add_argument("--resume", type=Path, default=None, metavar="RUN_DIR",
                     help="Lv2 에서 멈춘 실행 디렉터리 (results/<target>/<UTC>) 를 이어서 실행. 지도, recon, audit 은 다시 하지 않는다")
+    ap.add_argument("--reaudit", action="store_true",
+                    help="--resume 과 함께: control 기록이 빠진 audit 단위만 다시 감사하고 새 control 을 identifier 큐에 추가 "
+                         "(크레딧 부족 등으로 audit 단위가 실패한 run)")
     ap.add_argument("--workers", action="append", default=[], type=agent_count(WORKER_AGENTS), metavar="AGENT=N",
                     help=f"에이전트별 동시 대화 수. 반복 지정 (기본: {AgentOrchestrator.WORKERS})")
     ap.add_argument("--max-iterations", action="append", default=[], type=agent_count(ITERATION_AGENTS),
@@ -400,6 +403,9 @@ def main(argv: list[str] | None = None) -> int:
 
 def main_run(args: argparse.Namespace) -> int:
     resume = args.resume is not None
+    if args.reaudit and not resume:
+        Console.error("--reaudit requires --resume")
+        return 1
     if resume:
         bad = [flag for attr, flag in RESUME_CONFLICTS if getattr(args, attr) not in (None, False, [])]
         if bad:
@@ -435,6 +441,8 @@ def main_run(args: argparse.Namespace) -> int:
         # 키 누락은 codeql 오래걸리니까 그 전에 실패시키기
         if not args.skip_recon and not resume:
             LLMClient.get_profile(ReconAgent.NODE).read_api_key()
+            LLMClient.get_profile(AuditorAgent.NODE).read_api_key()
+        if args.reaudit:
             LLMClient.get_profile(AuditorAgent.NODE).read_api_key()
         if not args.skip_lv2:
             for node in (IdentifierAgent.NODE, HackerAgent.NODE, ReviewerAgent.NODE):
@@ -483,11 +491,12 @@ def main_run(args: argparse.Namespace) -> int:
 
         # [3/5] audit: recon 다음, 라우트 핸들러별 통제 사실. --skip-recon 이면 함께 건너뛴다
         prefix, t = phase_prefix(3, PHASES, "audit"), time.monotonic()
-        if args.skip_recon or resume:
+        if args.skip_recon or (resume and not args.reaudit):
             Console.line(prefix + ("skipped (resume)" if resume else "skipped"))
         else:
             stage = "audit"
-            results = asyncio.run(run_with_status(AuditorAgent.run_async(AgentOrchestrator.WORKERS["auditor"]),
+            results = asyncio.run(run_with_status(AuditorAgent.run_async(AgentOrchestrator.WORKERS["auditor"],
+                                                                         only_unrecorded=args.reaudit),
                                                   render_audit, prefix, t))
             attempts += results
             detail_units("auditor", results)
@@ -498,8 +507,10 @@ def main_run(args: argparse.Namespace) -> int:
 
         # [4/5] hacking: identifier 큐 적재 후 세 에이전트 동시 실행. resume 이면 큐는 그대로, 중단 때 running 이던 항목만 pending 으로
         if resume:
+            added = QueueManager.load_new_controls() if args.reaudit else 0
             Console.detail(f"resume: recovered {QueueManager.recover()} running queue items, "
-                           f"{count_rows('queue', "WHERE status = 'pending'")} pending")
+                           f"{count_rows('queue', "WHERE status = 'pending'")} pending"
+                           + (f", {added} new control items (reaudit)" if args.reaudit else ""))
         else:
             counts = QueueManager.load_identifier(extensive=args.extensive_defense_check)
             Console.detail("identifier queue: " + ", ".join(f"{k} {v}" for k, v in counts.items()))

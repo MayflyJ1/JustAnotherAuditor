@@ -53,6 +53,18 @@ class QueueManager:
                 TblQueue.create("identifier", "control", g)
         return {"taint_path": len(taint), "peer_group": len(peers), "defense": len(defense), "control": len(control)}
 
+    # --resume --reaudit: 다시 감사해 새로 생긴 control 묶음만 identifier 큐에 추가. 이미 적재된 묶음 (상태 무관) 은 건너뛴다
+    @classmethod
+    def load_new_controls(cls) -> int:
+        keys = [r["group_key"] for r in LiteConnector.query(
+                "SELECT group_key FROM control WHERE group_key NOT IN "
+                "(SELECT item_key FROM queue WHERE name = 'identifier' AND item_kind = 'control') "
+                "GROUP BY group_key ORDER BY MIN(id)")]
+        with LiteConnector.transaction():
+            for g in keys:
+                TblQueue.create("identifier", "control", g)
+        return len(keys)
+
     # 같은 항목이 이미 pending / running 이면 IntegrityError (uq_queue_active)
     @classmethod
     def enqueue(cls, name: str, item_kind: str, item_key: str) -> TblQueue:

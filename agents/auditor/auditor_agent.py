@@ -215,13 +215,14 @@ class AuditorAgent:
         return result
 
     # 단위들을 workers 개씩 동시에. worker 수는 AgentOrchestrator.WORKERS["auditor"]
+    # only_unrecorded: 기록이 빠진 핸들러가 있는 단위만 (--resume --reaudit, 실패한 단위 다시 감사)
     @classmethod
-    async def run_async(cls, workers: int) -> list[UnitResult]:
+    async def run_async(cls, workers: int, only_unrecorded: bool = False) -> list[UnitResult]:
         system = cls.PROMPT.read_text(encoding="utf-8")
         catalog = format_skill_catalog(StaticInitializer.skills, cls.NODE)    # 연결된 skill 목차
         if catalog:
             system = f"{system}\n\n{catalog}"
-        pending = cls.select_units()
+        pending = cls.select_unrecorded_units() if only_unrecorded else cls.select_units()
         cls.units_total, cls.units_done = len(pending), 0
         results: list[UnitResult] = []
 
@@ -237,6 +238,11 @@ class AuditorAgent:
         except* ProviderError as eg:
             raise eg.exceptions[0] from None
         return results
+
+    # 같은 지도면 select_units 는 같은 단위를 만든다. 그중 control 기록이 빠진 핸들러가 있는 것
+    @classmethod
+    def select_unrecorded_units(cls) -> list[UnitAuditor]:
+        return [u for u in cls.select_units() if find_unrecorded(u)]
 
     @classmethod
     def select_units(cls) -> list[UnitAuditor]:
