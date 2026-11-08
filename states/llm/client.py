@@ -13,6 +13,8 @@ import yaml
 from states.misc.error import DetailedError
 
 REQUEST_TIMEOUT = 120.0
+MAX_RETRIES = 8
+ERROR_MESSAGE_CHARS = 300   # 오류 본문 메시지 상한
 
 # 진행 중인 대화의 task_key. run_tools / run_tools_async 가 대화 동안 설정하고, 툴 로그가 읽는다
 # asyncio task 마다 값이 따로라 동시에 도는 대화끼리 섞이지 않는다. 대화 밖이면 None
@@ -59,12 +61,18 @@ def describe_refusal(result: "AgentResult") -> str:
     return f"{REFUSAL} ({result.final.refusal_category or 'unknown'})"
 
 
-# 예외 repr 에는 요청 헤더(인증 키)가 실릴 수 있어 타입, 상태 코드만 남긴다
+# 예외 repr 에는 요청 헤더(인증 키)가 실릴 수 있어 타입, 상태 코드, 응답 본문의 error.message 만 남긴다
+# (응답 본문은 서버가 돌려준 것이라 요청 헤더가 없다. 400 의 원인을 알 수 없던 문제, 2026-11-08)
 def _redact(exc: Exception) -> str:
     parts = [type(exc).__name__]
     status = getattr(exc, "status_code", None)
     if status:
         parts.append(f"status={status}")
+    body = getattr(exc, "body", None)
+    error = body.get("error") if isinstance(body, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    if isinstance(message, str) and message:
+        parts.append(f"message={message[:ERROR_MESSAGE_CHARS]!r}")
     return " ".join(parts)
 
 
@@ -216,14 +224,14 @@ class LLMClient:
         if profile.sdk != "anthropic":
             raise LLMConfigError(f"{profile.sdk} sdk path not implemented (profile '{profile.name}')")
         return anthropic.Anthropic(api_key=profile.read_api_key(), base_url=profile.base_url,
-                                   timeout=REQUEST_TIMEOUT)
+                                   timeout=REQUEST_TIMEOUT, max_retries=MAX_RETRIES)
 
     @classmethod
     def _make_async_client(cls, profile: Profile) -> anthropic.AsyncAnthropic:
         if profile.sdk != "anthropic":
             raise LLMConfigError(f"{profile.sdk} sdk path not implemented (profile '{profile.name}')")
         return anthropic.AsyncAnthropic(api_key=profile.read_api_key(), base_url=profile.base_url,
-                                        timeout=REQUEST_TIMEOUT)
+                                        timeout=REQUEST_TIMEOUT, max_retries=MAX_RETRIES)
 
     # 응답 1개 처리: 정규화 -> on_response hook
     @classmethod

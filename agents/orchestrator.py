@@ -16,9 +16,7 @@ POLL_SEC = 1    # 큐가 빈 worker 가 다시 확인하기까지 쉬는 시간.
 
 
 class AgentOrchestrator:
-    # 에이전트별 worker 수. 자주 조정할 값이라 여기 한 곳에만 둠
-    WORKERS = {"recon": 256, "auditor": 256, "identifier": 256, "hacker": 128, "reviewer": 64,
-               "reporter": 256}   # recon, auditor 는 Lv1, reporter 는 Lv2 뒤 (cli 가 각 run_async 로). 셋 다 이 루프 밖
+    WORKERS = {"recon": 256, "auditor": 32, "identifier": 256, "hacker": 128, "reviewer": 64, "reporter": 256}
     AGENTS = {"identifier": IdentifierAgent, "hacker": HackerAgent, "reviewer": ReviewerAgent}
     QUEUE_OF = {"identifier": "identifier", "hacker": "hacker", "reviewer": "review"}
 
