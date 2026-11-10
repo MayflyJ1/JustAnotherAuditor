@@ -11,6 +11,7 @@ from pathlib import Path
 import agents.hacker.hacker_agent as hacker_mod
 import agents.sandbox as sandbox_mod
 from agents.auditor.auditor_agent import AuditorAgent
+from agents.detective.detective_agent import DetectiveAgent
 from agents.hacker.hacker_agent import HackerAgent
 from agents.identifier.identifier_agent import IdentifierAgent
 from agents.orchestrator import AgentOrchestrator
@@ -136,6 +137,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help=f"PoC 실행 (docker build + run) 동시 개수 (기본: {SANDBOX_CONCURRENCY})")
     ap.add_argument("--security-policy", action="append", default=[], type=Path, metavar="PATH",
                     help="보안 정책 문서 (md, txt, html 원문). 반복 지정. 없으면 대상 루트, docs/, .github/ 의 SECURITY* 탐색")
+    ap.add_argument("--area-source", choices=("recon", "detective"), default="recon",
+                    help="detective 조사 단위가 맡을 공격면 영역을 만드는 쪽. recon: recon 영역 배정 단위 (지도 기준), "
+                         "detective: detective 계획 세션 (지도 없이). recon 단계 끝에 실행 (기본: recon)")
     ap.add_argument("--skip-lv2", action="store_true",
                     help="Lv2 에이전트 실행 생략. identifier 큐 적재까지만")
     ap.add_argument("--skip-report", action="store_true",
@@ -442,6 +446,8 @@ def main_run(args: argparse.Namespace) -> int:
         if not args.skip_recon and not resume:
             LLMClient.get_profile(ReconAgent.NODE).read_api_key()
             LLMClient.get_profile(AuditorAgent.NODE).read_api_key()
+            if args.area_source == "detective":
+                LLMClient.get_profile(DetectiveAgent.NODE).read_api_key()
         if args.reaudit:
             LLMClient.get_profile(AuditorAgent.NODE).read_api_key()
         if not args.skip_lv2:
@@ -480,6 +486,10 @@ def main_run(args: argparse.Namespace) -> int:
             stage = "recon"
             results = asyncio.run(run_with_status(ReconAgent.run_async(AgentOrchestrator.WORKERS["recon"]),
                                                   render_recon, prefix, t))
+            # 영역 배정: recon 단위 다음 (단위가 더한 entrypoint 까지 보고). --area-source 로 만드는 쪽을 고른다
+            Console.status(prefix + f"areas ({args.area_source})...")
+            areas = (ReconAgent.run_areas_async() if args.area_source == "recon" else DetectiveAgent.run_plan_async())
+            results.append(asyncio.run(areas))
             attempts += results
             failed = [r for r in results if r.status != "ok"]
             Console.detail(f"recon:  {len(results)} units, ok {len(results) - len(failed)}, failed {len(failed)}")
@@ -487,7 +497,8 @@ def main_run(args: argparse.Namespace) -> int:
                 Console.detail(f"  failed {r.key}: {r.stop_reason} {r.error}".rstrip())
             phase_done(prefix, f"{len(results)} units" + (f" ({len(failed)} failed)" if failed else "")
                        + f", +{count_rows('entrypoints', "WHERE source = 'llm'")} entrypoints, "
-                       f"+{count_rows('taint_paths', "WHERE source = 'llm'")} taint paths", t)
+                       f"+{count_rows('taint_paths', "WHERE source = 'llm'")} taint paths, "
+                       f"{count_rows('area', f"WHERE source = '{args.area_source}'")} areas ({args.area_source})", t)
 
         # [3/5] audit: recon 다음, 라우트 핸들러별 통제 사실. --skip-recon 이면 함께 건너뛴다
         prefix, t = phase_prefix(3, PHASES, "audit"), time.monotonic()

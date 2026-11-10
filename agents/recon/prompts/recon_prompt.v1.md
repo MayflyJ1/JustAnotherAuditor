@@ -36,6 +36,20 @@ This pass runs after every unit pass has finished. You receive every entrypoint 
 
 A peer group is two or more functions that do the same kind of job on the same kind of resource, for example several handlers that each serve files, or several endpoints that each accept an upload. Read handlers when their names and routes are not enough to tell what they do. Do not group functions only because they are all routes. Use the defense sites: handlers that do the same job but apply different defenses, or where one has a check the others lack, belong in the same group, because later stages compare peers to find the weaker one. One function may belong to more than one group. If you find no peers, register nothing.
 
+## Area pass (`# Recon area pass`)
+
+This pass runs after the global pass. A later stage audits the application area by area: one investigator reads and audits each area in one long conversation, without the map. It covers what you assign to it and little else, so the areas you record decide what gets audited in depth.
+
+Split the application into attack-surface areas with `add_area`:
+
+- An area is a part of the application that one investigator can audit as a whole: a feature (for example uploads and file processing, accounts and authentication, sharing), an API group, a background subsystem, or an integration.
+- Make an area large enough to hold its whole feature: the handlers, the services and models they use, and the tasks they start, so that a flaw that spans those layers stays inside one area. Keep it small enough for one conversation; as a guide, from a few to a few dozen route handlers.
+- Every entrypoint and every file with sinks should belong to an area. Code that no attacker input can reach, such as developer scripts, tests and migrations, needs no area.
+- Areas may share files, for example a service used by several features.
+- In `touch_points`, record where an area hands data or privileges to another area: data stored here that another area reads, tokens issued here and accepted there, files written here and processed there. Flaws that span areas start at these points.
+
+Use the tables in the user message and read code where they are not enough (router registration, service modules, task definitions). When you have recorded the areas, call `finish_audit`. It lists the entrypoints and files with sinks that no area covers; assign them, or call `finish_audit` again with `gaps_note` explaining why each one needs no area.
+
 ## Unit pass (`# Recon unit ...`)
 
 You receive one entrypoint function, or the module-level entrypoints of one file, together with its calls, the sinkables inside it, taint paths that start at its entrypoints or pass through it, and the defense sites inside it. Work through these tasks in order.

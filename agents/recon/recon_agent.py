@@ -2,15 +2,19 @@
 # 단위 = LLMClient.run_tools() 1회 (대화 1회)
 #   fn:<function_id> / mod:<file_id>: entrypoint 함수 (모듈 레벨이면 파일) 마다 defense 식별, taint path 보강. 동시에 실행
 #   global: peers 그룹화 1회. 모든 단위가 끝난 뒤 (단위가 더한 entrypoint 와 핸들러별 방어를 참고)
+#   areas: detective 조사 단위가 맡을 공격면 영역 배정 1회 (--area-source recon). global 다음. run_areas_async
 # 쓰기 툴은 같은 행이 이미 있으면 새로 넣지 않고 기존 id 를 돌려준다 (동시에 도는 단위끼리 중복 방지)
 # --exclude 디렉터리는 codeql 추출에서 빠져 지도에 없다. 쓰기 툴도 그 경로를 받지 않는다
 import asyncio
+from collections import defaultdict
 from dataclasses import asdict, dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from enum import Enum
 
 from anthropic.lib.tools import ToolError
 
+from agents.detective.area_tools import build_area_tool, find_recon_area_gaps
+from agents.detective.detective_session import DetectiveKind, DetectiveSession, build_finish_tool
 from agents.tools import READ_TOOLS, READ_TOOLS_ASYNC, log_tool, make_async, resolve_target
 from states.db.db import LiteConnector
 from states.db.db_build import SNIPPET_MAX, route_hash
@@ -212,6 +216,7 @@ UNIT_TOOLS_ASYNC = READ_TOOLS_ASYNC + [make_async(t) for t in (add_defense, add_
 
 class UnitKindRecon(Enum):
     GLOBAL = "global" # 제외되지 않은 entrypoint 전체를 한 번에 보고 peers 묶어 생성하는 unit. run당 1회 수행
+    AREAS = "areas"   # detective 조사 단위가 맡을 공격면 영역 배정. run당 1회, global 다음 (--area-source recon)
     FUNCTION = "fn"   # entrypoint가 들어 있는 함수 하나. 그 함수 안의 entrypoint 행을 모두 맡음.
     MODULE = "mod"    # 함수 밖(모듈 레벨)에 있는 entrypoint들. 파일 하나가 한 unit.
 
@@ -229,6 +234,7 @@ class ReconAgent:
     units_total = 0          # run_async 진행 수 (cli 상태 줄)
     units_done = 0
     MAX_ITERATIONS = 30
+    AREAS_MAX_ITERATIONS = 40
     MAX_TOKENS = 16000
 
     def __init__(self, *a, **kw) -> None:
@@ -339,6 +345,62 @@ class ReconAgent:
                 FROM defense_sites ds JOIN defense d ON d.id = ds.defense_id JOIN files f ON f.id = ds.file_id
                 WHERE {scope_sql.format(a="ds")} ORDER BY ds.line""", scope),
         ])
+
+    # 영역 배정 단위 입력: 디렉터리별 entrypoint (개수, 종류, route 예시), sink 를 담은 파일, peer group
+    # 큰 저장소에서도 표가 잘리지 않도록 행이 아니라 디렉터리로 묶는다
+    @classmethod
+    def summarize_areas(cls) -> str:
+        eps: dict[str, list] = defaultdict(list)
+        for r in LiteConnector.query("SELECT f.path, e.kind, e.route FROM entrypoints e JOIN files f ON f.id = e.file_id "
+                                     "ORDER BY f.path, e.line"):
+            eps[str(PurePosixPath(r["path"]).parent)].append((r["kind"], r["route"]))
+        ep_lines = ["directory\tentrypoints\tkinds\troutes (first 3)"] + [
+            f"{d}\t{len(v)}\t{', '.join(sorted({k for k, _ in v}))}\t{'; '.join(r for _, r in v[:3] if r)}"
+            for d, v in sorted(eps.items())]
+        sinks: dict[str, set] = defaultdict(set)
+        for r in LiteConnector.query("SELECT f.path, s.kind FROM sinkable s JOIN files f ON f.id = s.file_id"):
+            sinks[r["path"]].add(r["kind"])
+        sink_dirs: dict[str, list] = defaultdict(list)
+        for path, kinds in sinks.items():
+            sink_dirs[str(PurePosixPath(path).parent)].append(kinds)
+        sink_lines = ["directory\tfiles with sinks\tsink kinds"] + [
+            f"{d}\t{len(v)}\t{', '.join(sorted(set().union(*v)))}" for d, v in sorted(sink_dirs.items())]
+        return "\n\n".join([
+            f"# Recon area pass\nExcluded directories: {', '.join(StaticInitializer.exclude) or '(none)'}",
+            f"## Entrypoints by directory ({sum(map(len, eps.values()))} entrypoints, {len(eps)} directories)\n"
+            + "\n".join(ep_lines),
+            f"## Files with sinks by directory ({len(sinks)} files)\n" + "\n".join(sink_lines),
+            cls._format_table("Peer groups", "SELECT id, label, reason FROM peer_groups ORDER BY id"),
+        ])
+
+    # 영역 배정 단위 1회. 성공 = 대화가 end_turn 이고 finish_audit 이 받아들여짐 (빈틈 없음 또는 gaps_note)
+    # 대화의 감사 상태는 detective_session 로그로. FATAL_STATUS 는 로그 후 raise
+    @classmethod
+    async def run_areas_async(cls) -> UnitResult:
+        key = "recon:areas"
+        session = DetectiveSession(DetectiveKind.AREA, key, gap_finder=find_recon_area_gaps)
+        tools = (READ_TOOLS_ASYNC + [build_area_tool("recon", find_recon_area_gaps)]
+                 + [t for t in build_finish_tool(session) if t.name == "finish_audit"])
+        try:
+            r = await LLMClient.run_tools_async(node=cls.NODE, task_key=key,
+                                                system=cls.PROMPT.read_text(encoding="utf-8"),
+                                                messages=[{"role": "user", "content": cls.summarize_areas()}],
+                                                tools=tools, max_tokens=cls.MAX_TOKENS,
+                                                max_iterations=cls.AREAS_MAX_ITERATIONS)
+        except ProviderError as exc:
+            result = UnitResult(key, "failed", "provider_error", exc.iterations, str(exc))
+            LogStore.put(session.to_record(), kind="detective_session")
+            LogStore.put(asdict(result), kind="recon_unit")
+            if exc.status in FATAL_STATUS:
+                raise
+            return result
+        error = "; ".join(x for x in (describe_refusal(r) if r.stop_reason == REFUSAL else "",
+                                      "" if session.finished else "ended without finish_audit") if x)
+        status = "ok" if r.stop_reason == "end_turn" and session.finished else "failed"
+        result = UnitResult(key, status, r.stop_reason, r.iterations, error, r.final.text)
+        LogStore.put(session.to_record(), kind="detective_session")
+        LogStore.put(asdict(result), kind="recon_unit")
+        return result
 
     # 실패: end_turn 이외의 종료 (max_iterations, max_tokens, refusal 등) 또는 ProviderError
     # FATAL_STATUS (401, 402) 는 단위 로그를 남기고 다시 raise (남은 단위 실행 중단)

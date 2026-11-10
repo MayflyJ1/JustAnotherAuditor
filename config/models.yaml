@@ -8,6 +8,7 @@ routing:
   hacker: cheap
   reviewer: strong
   reporter: cheap
+  detective: strong
 budgets:
   per_task_tokens:        # node 별 task_key 당 토큰 한도. 목록에 없는 node 는 default
     default: 150_000
