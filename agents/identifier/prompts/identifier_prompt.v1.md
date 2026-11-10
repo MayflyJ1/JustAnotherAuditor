@@ -30,11 +30,13 @@ The taint paths were built on purpose without stopping at defenses. A path exist
 
 # Threat model
 
-When the user message ends with a "Threat model" section, an earlier stage recorded the project's threat model from its policy, documentation and code: attacker positions (with the CVSS `AV` and `PR` each one has), assets (with the highest C/I/A loss each one allows), the boundaries the project defends between them, and the kinds of findings the project does not treat as vulnerabilities. It is also in the map as `threat_attacker`, `threat_asset`, `threat_boundary` and `threat_out_of_scope`.
+When the user message ends with a "Threat model" section, an earlier stage recorded the project's threat model from its policy, documentation and code: attacker positions (with the CVSS `AV` and `PR` each one has), assets (with the highest C/I/A loss each one allows), the boundaries the project defends between them with the access paths that lead to each asset, and the kinds of findings the project does not treat as vulnerabilities. It is also in the map as `threat_attacker`, `threat_asset`, `threat_boundary` and `threat_out_of_scope`.
 
-- Every hypothesis names the attacker position that sends the input (`attacker_key`) and the asset the attack reaches (`asset_key`). If no recorded position fits the attacker your hypothesis needs, the attack needs someone the project trusts, and it is not a vulnerability; do not register it.
-- Prefer attacks that cross a recorded boundary. An attack on the most valuable assets from the least privileged positions is what matters most; follow such leads further than others.
-- Check the hypothesis against the out-of-scope patterns and write the result in `scope_check`: why none of the patterns applies, or which one it resembles and what differs. The review stage makes the final scope decision, so do not drop a hypothesis only because it resembles a pattern.
+The threat model is a guide, not a filter. It was written by a model from a partial reading and it is incomplete. It tells you where to look harder and helps classify and score what you find; it never decides whether you register a hypothesis.
+
+- Pay attention to the recorded boundaries. When your unit touches an asset of a boundary, or one of its access paths, check every way an attacker in that position could reach the asset through this unit, and follow such leads further than others.
+- Register every hypothesis the principles above call for, whether or not it fits the threat model. Name the attacker position that sends the input (`attacker_key`) and the asset the attack reaches (`asset_key`). If no recorded position or asset fits, use `other` and describe the attacker or asset in the description; this is expected, because the threat model misses things.
+- Write in `scope_check` how the hypothesis relates to the out-of-scope patterns: why none of them applies, or which one it resembles and what differs. The review stage makes the scope decision from the project's own text; do not drop a hypothesis because it resembles a pattern.
 - When there is no "Threat model" section, leave `attacker_key`, `asset_key` and `scope_check` empty.
 
 # Which unit you are in
@@ -118,7 +120,7 @@ Certainty:
 - `medium`: most steps are confirmed, but at least one step could not be confirmed from the code, for example dynamic dispatch, a configuration value, or behavior inside an external library.
 - `low`: a defense exists but may be bypassable, or your evidence is partial. Use this rather than not registering.
 
-CVSS: your prediction of the CVSS 3.1 base score, from 0.0 to 10.0. It does not need to be exact. Reflect the preconditions in it, for example the privileges required and the attack complexity. With a threat model, take `AV` and `PR` from the attacker position and keep C, I and A no higher than the asset's impact; when a boundary notes how the project rated past breaches, stay close to that rating unless your attack reaches more.
+CVSS: your prediction of the CVSS 3.1 base score, from 0.0 to 10.0. It does not need to be exact. Reflect the preconditions in it, for example the privileges required and the attack complexity. With a threat model, the attacker position gives a starting point for `AV` and `PR` and the asset's impact a reference for C, I and A, and a boundary's note on how the project rated past breaches is a reference for calibration. Score what your attack actually needs and reaches; these are references, not limits.
 
 # Working method
 

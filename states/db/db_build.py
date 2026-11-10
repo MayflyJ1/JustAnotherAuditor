@@ -148,6 +148,7 @@ CREATE TABLE threat_boundary(
     attacker_key TEXT NOT NULL REFERENCES threat_attacker(key),
     asset_key TEXT NOT NULL REFERENCES threat_asset(key),
     descr TEXT NOT NULL,
+    access_paths TEXT NOT NULL, -- 이 공격자 입력이 자산에 닿을 수 있는 경로 (entrypoint, 연동, 파일 등). 하류 단계가 빠뜨리지 않게
     evidence TEXT NOT NULL
 );
 CREATE TABLE threat_out_of_scope(

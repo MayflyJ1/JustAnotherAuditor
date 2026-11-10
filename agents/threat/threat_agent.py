@@ -156,7 +156,8 @@ class ThreatAgent:
                                   "VALUES (?, ?, ?, ?)", (key, descr.strip(), impact, evidence.strip()))
             return f"asset {key} recorded. Recorded so far: {cls.format_counts()}"
 
-        async def record_boundary(key: str, attacker_key: str, asset_key: str, descr: str, evidence: str) -> str:
+        async def record_boundary(key: str, attacker_key: str, asset_key: str, descr: str, access_paths: str,
+                                  evidence: str) -> str:
             """Record a security boundary the project defends: an attacker position that must not reach an asset, and the mechanism meant to stop it. Calling it again with the same key replaces the entry.
 
             Args:
@@ -164,17 +165,19 @@ class ThreatAgent:
                 attacker_key: Key of a recorded attacker position.
                 asset_key: Key of a recorded asset.
                 descr: What must not happen, which mechanism enforces it (with locations), and how the project rated past breaches of it if the advisories show that.
+                access_paths: Every way input from this attacker position can reach the asset that you found: endpoints or route groups, integrations, uploaded or fetched files, background tasks, each with a location. Later stages check each of them, so list the less obvious ones too.
                 evidence: path:line locations (target files or operator documents) that support this entry.
             """
             cls.check_key(key)
-            cls.check_text(descr=descr)
+            cls.check_text(descr=descr, access_paths=access_paths)
             if not LiteConnector.scalar("SELECT COUNT(*) FROM threat_attacker WHERE key = ?", (attacker_key,)):
                 raise ToolError(f"unknown attacker_key {attacker_key!r}; record it with record_attacker first")
             if not LiteConnector.scalar("SELECT COUNT(*) FROM threat_asset WHERE key = ?", (asset_key,)):
                 raise ToolError(f"unknown asset_key {asset_key!r}; record it with record_asset first")
             cls.check_evidence(evidence)
-            LiteConnector.execute("INSERT OR REPLACE INTO threat_boundary (key, attacker_key, asset_key, descr, evidence) "
-                                  "VALUES (?, ?, ?, ?, ?)", (key, attacker_key, asset_key, descr.strip(), evidence.strip()))
+            LiteConnector.execute("INSERT OR REPLACE INTO threat_boundary (key, attacker_key, asset_key, descr, "
+                                  "access_paths, evidence) VALUES (?, ?, ?, ?, ?, ?)",
+                                  (key, attacker_key, asset_key, descr.strip(), access_paths.strip(), evidence.strip()))
             return f"boundary {key} recorded. Recorded so far: {cls.format_counts()}"
 
         async def record_out_of_scope(key: str, pattern: str, quote: str, evidence: str) -> str:

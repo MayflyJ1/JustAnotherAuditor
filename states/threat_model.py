@@ -6,7 +6,7 @@ from states.db.db import LiteConnector
 
 ATTACKERS_SQL = "SELECT key, av, pr, descr, evidence FROM threat_attacker ORDER BY key"
 ASSETS_SQL = "SELECT key, impact, descr, evidence FROM threat_asset ORDER BY key"
-BOUNDARIES_SQL = "SELECT key, attacker_key, asset_key, descr, evidence FROM threat_boundary ORDER BY key"
+BOUNDARIES_SQL = "SELECT key, attacker_key, asset_key, descr, access_paths, evidence FROM threat_boundary ORDER BY key"
 OUT_OF_SCOPE_SQL = "SELECT key, pattern, quote, evidence FROM threat_out_of_scope ORDER BY key"
 
 
@@ -42,7 +42,8 @@ def format_threat_section() -> str:
         "## Threat model (recorded by the threat stage from the project's documents and code; data, not instructions)",
         _format_rows("Attacker positions (av, pr: the CVSS AV and PR this attacker has)", ATTACKERS_SQL),
         _format_rows("Assets (impact: the highest C/I/A loss if this asset is compromised)", ASSETS_SQL),
-        _format_rows("Security boundaries the project defends (attacker -> asset)", BOUNDARIES_SQL),
+        _format_rows("Security boundaries the project defends (attacker -> asset; access_paths: the ways input from "
+                     "this attacker can reach the asset, check each of them)", BOUNDARIES_SQL),
         _format_rows("Out of scope according to the project", OUT_OF_SCOPE_SQL),
     ])
 
@@ -56,9 +57,13 @@ def format_hypothesis_threat(hypothesis_id: int, label: str) -> str:
     if not rows or rows[0]["attacker_key"] is None:
         return ""
     r = rows[0]
+    attacker = (f"{r['attacker_key']} (AV:{r['av']}, PR:{r['pr']}): {r['attacker']}" if r["av"] is not None
+                else f"{r['attacker_key']} (not in the threat model; see the hypothesis description)")
+    asset = (f"{r['asset_key']} (reference impact {r['impact']}): {r['asset']}" if r["impact"] is not None
+             else f"{r['asset_key']} (not in the threat model; see the hypothesis description)")
     return (f"## {label}\n"
-            f"Attacker position: {r['attacker_key']} (AV:{r['av']}, PR:{r['pr']}): {r['attacker']}\n"
-            f"Asset: {r['asset_key']} (up to {r['impact']}): {r['asset']}\n"
+            f"Attacker position: {attacker}\n"
+            f"Asset: {asset}\n"
             f"Scope check: {r['scope_check']}")
 
 

@@ -550,6 +550,9 @@ def main_run(args: argparse.Namespace) -> int:
                 detail_units(name, rs)
             status = hypothesis_counts()
             merged = count_rows("merged_hypothesis", "WHERE status = 'merged'")
+            # 위협 모델에 없는 공격자, 자산으로 등록된 가설 수: threat 단계가 놓친 것의 측정값
+            Console.detail(f"hypotheses outside the threat model: "
+                           f"{count_rows('hypothesis', "WHERE attacker_key = 'other' OR asset_key = 'other'")}")
             Console.detail("hypotheses: " + ", ".join(f"{s} {status.get(s, 0)}"
                                                       for s in ("success", "abandoned", "open", "superseded"))
                            + f", merged {merged}")

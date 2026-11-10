@@ -32,6 +32,7 @@ from states.static_init import StaticInitializer
 from states.threat_model import find_asset, find_attacker, format_threat_section, has_threat_model
 
 CERTAINTY = ("high", "medium", "low")
+OTHER = "other"   # 위협 모델에 없는 공격자 위치, 자산
 # control 가설의 빠진 검사 종류. (control_id, 이 값) 이 중복 확인 키
 MISSING_CHECKS = ("authentication", "role", "ownership", "business_logic", "other")
 
@@ -248,14 +249,16 @@ class IdentifierAgent:
             if not descr.strip():
                 raise ToolError("descr is empty")
 
-        # 위협 모델이 있으면 attacker_key, asset_key 가 기록된 key 여야 하고 scope_check 가 비면 안 된다. 없으면 NULL 로 저장
+        # 위협 모델은 분류용. 등록을 막지 않도록 기록에 없는 공격자, 자산은 OTHER 로 받는다 (오타만 되돌려 보냄). 없으면 NULL
         def check_threat(attacker_key: str, asset_key: str, scope_check: str) -> tuple[str | None, str | None, str | None]:
             if not has_threat_model():
                 return None, None, None
-            if find_attacker(attacker_key) is None:
-                raise ToolError(f"unknown attacker_key {attacker_key!r}; use a key from the threat model's attacker positions")
-            if find_asset(asset_key) is None:
-                raise ToolError(f"unknown asset_key {asset_key!r}; use a key from the threat model's assets")
+            if attacker_key != OTHER and find_attacker(attacker_key) is None:
+                raise ToolError(f"unknown attacker_key {attacker_key!r}; use a recorded key, or {OTHER!r} if none fits "
+                                "and describe the attacker in descr")
+            if asset_key != OTHER and find_asset(asset_key) is None:
+                raise ToolError(f"unknown asset_key {asset_key!r}; use a recorded key, or {OTHER!r} if none fits "
+                                "and describe the asset in descr")
             if not scope_check.strip():
                 raise ToolError("scope_check is empty")
             return attacker_key, asset_key, scope_check.strip()
@@ -310,9 +313,9 @@ class IdentifierAgent:
                 descr: The hypothesis: which input, which sink, why the defenses on the way do not stop it, and the impact.
                 certainty: "high", "medium" or "low".
                 cvss: Predicted CVSS 3.1 base score, 0.0 to 10.0.
-                attacker_key: Required when the user message has a threat model: key of the attacker position that sends the input.
-                asset_key: Required when the user message has a threat model: key of the asset the attack reaches.
-                scope_check: Required when the user message has a threat model: why this is not one of its out-of-scope patterns.
+                attacker_key: With a threat model: key of the attacker position that sends the input, or "other" if none fits (then describe the attacker in descr).
+                asset_key: With a threat model: key of the asset the attack reaches, or "other" if none fits (then describe the asset in descr).
+                scope_check: With a threat model: how the hypothesis relates to its out-of-scope patterns (none applies and why, or which one it resembles and what differs).
                 distinct_from: Only after a refusal: ids of every listed hypothesis that yours differs from in root cause.
                 distinct_reason: Only with distinct_from: how your root cause differs from each of them.
             """
@@ -339,9 +342,9 @@ class IdentifierAgent:
                 descr: The hypothesis: endpoint, attacker, missing check, impact, preconditions and an example request.
                 certainty: "high", "medium" or "low".
                 cvss: Predicted CVSS 3.1 base score, 0.0 to 10.0.
-                attacker_key: Required when the user message has a threat model: key of the attacker position that sends the input.
-                asset_key: Required when the user message has a threat model: key of the asset the attack reaches.
-                scope_check: Required when the user message has a threat model: why this is not one of its out-of-scope patterns.
+                attacker_key: With a threat model: key of the attacker position that sends the input, or "other" if none fits (then describe the attacker in descr).
+                asset_key: With a threat model: key of the asset the attack reaches, or "other" if none fits (then describe the asset in descr).
+                scope_check: With a threat model: how the hypothesis relates to its out-of-scope patterns (none applies and why, or which one it resembles and what differs).
                 distinct_from: Only after a refusal: ids of every listed hypothesis that yours differs from in root cause.
                 distinct_reason: Only with distinct_from: how your root cause differs from each of them.
             """
