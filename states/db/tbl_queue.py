@@ -91,6 +91,9 @@ class TblQueue:
                    "WHERE q.name = 'hacker' AND q.status = 'pending' "
                    "ORDER BY CASE h.certainty WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, h.cvss DESC, q.id "
                    "LIMIT 1"),
+        # detective: 재검토 먼저 (짧고, 계보 하나의 PoC 진행을 막고 있다), 그다음 조사 단위
+        "detective": ("SELECT q.id FROM queue q WHERE q.name = 'detective' AND q.status = 'pending' "
+                      "ORDER BY CASE q.item_kind WHEN 'recheck' THEN 0 ELSE 1 END, q.id LIMIT 1"),
         "review": "SELECT q.id FROM queue q WHERE q.name = 'review' AND q.status = 'pending' ORDER BY q.id LIMIT 1",
         "report": "SELECT q.id FROM queue q WHERE q.name = 'report' AND q.status = 'pending' ORDER BY q.id LIMIT 1",
     }

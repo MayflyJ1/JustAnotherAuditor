@@ -52,6 +52,10 @@ Some hypotheses claim that a route handler lets a less privileged attacker perfo
 
 Reject with `review_hypothesis` when the action is meant to be open to that attacker, for example a public endpoint by design, data that is not per-user, or an action the documentation or security policy grants to every user.
 
+## Chains
+
+Some hypotheses combine several steps (the README lists them). Approve only when your run shows every step running against the target in order, and each step using what the previous one returned from the target. Reject with `review_poc` if the proof of concept supplies a step's precondition itself instead of obtaining it: a hard-coded or guessed identifier or token, a value written directly into the database or files, or a step skipped. Judge the impact of the whole chain, not of its first step.
+
 # Verdicts
 
 ## `approve(success_descr, cwe, cvss_vector)`

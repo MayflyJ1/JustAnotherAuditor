@@ -1,9 +1,11 @@
-# 세 에이전트 (Identifier, Hacker, Reviewer)의 worker들을 이벤트 루프 하나에서 처음부터 끝까지 동시에 돌림
+# 네 에이전트 (Identifier, Detective, Hacker, Reviewer)의 worker들을 이벤트 루프 하나에서 처음부터 끝까지 동시에 돌림
 # worker = 자기 큐에서 꺼내 run_unit 을 반복하는 asyncio task. 에이전트별 worker 수가 그 에이전트의 최대 동시 실행 수
 # 큐가 비면 POLL_SEC 마다 다시 확인
 import asyncio
 
 from agents.base_image import BaseImageManager
+from agents.detective.chain_tools import plan_chain_pass
+from agents.detective.detective_agent import DetectiveAgent
 from agents.hacker.hacker_agent import HackerAgent
 from agents.identifier.identifier_agent import IdentifierAgent
 from agents.reviewer.reviewer_agent import ReviewerAgent
@@ -16,19 +18,22 @@ POLL_SEC = 1    # 큐가 빈 worker 가 다시 확인하기까지 쉬는 시간.
 
 
 class AgentOrchestrator:
-    WORKERS = {"recon": 256, "auditor": 32, "identifier": 256, "hacker": 128, "reviewer": 64, "reporter": 256}
-    AGENTS = {"identifier": IdentifierAgent, "hacker": HackerAgent, "reviewer": ReviewerAgent}
-    QUEUE_OF = {"identifier": "identifier", "hacker": "hacker", "reviewer": "review"}
+    # detective: strong 모델의 긴 대화라 rate limit 을 고려해 적게
+    WORKERS = {"recon": 256, "auditor": 32, "identifier": 256, "detective": 16, "hacker": 128, "reviewer": 64,
+               "reporter": 256}
+    AGENTS = {"identifier": IdentifierAgent, "detective": DetectiveAgent, "hacker": HackerAgent,
+              "reviewer": ReviewerAgent}
+    QUEUE_OF = {"identifier": "identifier", "detective": "detective", "hacker": "hacker", "reviewer": "review"}
 
     def __init__(self, *a, **kw) -> None:
         raise RuntimeError("AgentOrchestrator is a non-instance class")
 
-    # 종료 기준: 세 큐 모두 pending, running 이 없을 때. 새 항목은 running 인 대화만 만들 수 있으므로
-    # 세 큐 모두 없으면 True
+    # 종료 기준: 네 큐 모두 pending, running 이 없을 때. 새 항목은 running 인 대화만 만들 수 있으므로
+    # 네 큐 모두 없으면 True
     @staticmethod
     def has_active_items() -> bool:
         return bool(LiteConnector.scalar("SELECT COUNT(*) FROM queue WHERE status IN ('pending', 'running') "
-                                         "AND name IN ('identifier', 'hacker', 'review')"))   # report 큐는 Lv2 뒤
+                                         "AND name IN ('identifier', 'detective', 'hacker', 'review')"))   # report 큐는 Lv2 뒤
 
     # running이나 pending이 하나라도 있으면 True.
     @staticmethod
@@ -39,17 +44,21 @@ class AgentOrchestrator:
         return bool(LiteConnector.scalar(
             f"SELECT COUNT(*) FROM queue WHERE id IN ({marks}) AND status IN ('pending', 'running')", ids))
 
+    # 정지 상태 (네 큐 모두 비었음) 가 되면 체인 단계의 다음 회차를 적재하고 계속, 다음 회차가 없으면 종료 (chain_tools.plan_chain_pass)
+    # 여러 worker 가 동시에 정지 상태를 볼 수 있어 잠금 안에서 한 번만 적재한다. 종료하는 worker 도 모두 잠금을 거친다
     # 초기 단계: Hacker, Reviewer worker 는 시작 시점에 identifier 큐에 있던 항목이 모두 done / failed 가 될 때까지 기다림
+    # Detective 는 기다리지 않고 바로 시작 (가설은 등록하는 대로 hacker 큐에 들어가 hacker 시작을 기다린다)
     # FATAL_STATUS로 worker 하나가 raise 하면 TaskGroup이 나머지를 취소. 진행 중이던 항목은 running 으로 남김
     @classmethod
     async def run_async(cls) -> dict[str, list[UnitResult]]:
         initial = [r["id"] for r in LiteConnector.query(
             "SELECT id FROM queue WHERE name = 'identifier' AND status IN ('pending', 'running')")]
         results: dict[str, list[UnitResult]] = {name: [] for name in cls.AGENTS}
+        chain_lock = asyncio.Lock()
 
         async def work(name: str) -> None:
             # 초기 단계. loop 없이 identifier 완료
-            if name != "identifier":
+            if name not in ("identifier", "detective"):
                 while cls.has_active(initial):
                     await asyncio.sleep(POLL_SEC)
             # 본 루프
@@ -58,7 +67,9 @@ class AgentOrchestrator:
                 if row is not None:
                     results[name].append(await cls.AGENTS[name].run_unit(row))
                 elif not cls.has_active_items():
-                    return
+                    async with chain_lock:
+                        if not cls.has_active_items() and not plan_chain_pass():
+                            return
                 else:
                     await asyncio.sleep(POLL_SEC)
 

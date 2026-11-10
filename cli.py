@@ -41,7 +41,7 @@ def positive_int(text: str) -> int:
 
 
 # 조정 옵션: 값은 코드 기본값 그대로 두고 옵션으로만 바꾼다
-WORKER_AGENTS = ("recon", "auditor", "identifier", "hacker", "reviewer", "reporter")
+WORKER_AGENTS = ("recon", "auditor", "identifier", "detective", "hacker", "reviewer", "reporter")
 ITERATION_AGENTS = ("hacker", "reviewer", "reporter")
 
 
@@ -137,9 +137,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help=f"PoC 실행 (docker build + run) 동시 개수 (기본: {SANDBOX_CONCURRENCY})")
     ap.add_argument("--security-policy", action="append", default=[], type=Path, metavar="PATH",
                     help="보안 정책 문서 (md, txt, html 원문). 반복 지정. 없으면 대상 루트, docs/, .github/ 의 SECURITY* 탐색")
-    ap.add_argument("--area-source", choices=("recon", "detective"), default="recon",
+    ap.add_argument("--area-source", choices=("recon", "detective"), default="detective",
                     help="detective 조사 단위가 맡을 공격면 영역을 만드는 쪽. recon: recon 영역 배정 단위 (지도 기준), "
-                         "detective: detective 계획 세션 (지도 없이). recon 단계 끝에 실행 (기본: recon)")
+                         "detective: detective 계획 세션 (지도 없이). recon 단계 끝에 실행 (기본: detective. romm 비교에서 커버리지 동률, "
+                         "touch_points 가 더 많고 구체적)")
     ap.add_argument("--skip-lv2", action="store_true",
                     help="Lv2 에이전트 실행 생략. identifier 큐 적재까지만")
     ap.add_argument("--skip-report", action="store_true",
@@ -238,14 +239,14 @@ def render_audit() -> list[str]:
     return [f"units {AuditorAgent.units_done}/{AuditorAgent.units_total}"]
 
 
-# hyp 가설 수, ok 확인, ab 포기 | id identifier, hk hacker, rv reviewer 진행 수 (+대기 수). 두 번째는 대기 수를 뺀 형식
+# hyp 가설 수, ok 확인, ab 포기 | id identifier, dt detective, hk hacker, rv reviewer 진행 수 (+대기 수). 두 번째는 대기 수를 뺀 형식
 def render_hacking() -> list[str]:
     h = hypothesis_counts()
     q: dict[tuple[str, str], int] = {(r["name"], r["status"]): r["n"] for r in LiteConnector.query(
         "SELECT name, status, COUNT(*) AS n FROM queue WHERE status IN ('pending', 'running') GROUP BY name, status")}
     head = f"hyp {sum(h.values())} ok {h.get('success', 0)} ab {h.get('abandoned', 0)}"
     full, short = [head], [head]
-    for name, queue in (("id", "identifier"), ("hk", "hacker"), ("rv", "review")):
+    for name, queue in (("id", "identifier"), ("dt", "detective"), ("hk", "hacker"), ("rv", "review")):
         running, waiting = q.get((queue, "running"), 0), q.get((queue, "pending"), 0)
         full.append(f"{name} {running}" + (f" (+{waiting})" if waiting else ""))
         short.append(f"{name} {running}")
@@ -451,7 +452,7 @@ def main_run(args: argparse.Namespace) -> int:
         if args.reaudit:
             LLMClient.get_profile(AuditorAgent.NODE).read_api_key()
         if not args.skip_lv2:
-            for node in (IdentifierAgent.NODE, HackerAgent.NODE, ReviewerAgent.NODE):
+            for node in (IdentifierAgent.NODE, DetectiveAgent.NODE, HackerAgent.NODE, ReviewerAgent.NODE):
                 LLMClient.get_profile(node).read_api_key()
             if not args.skip_report:
                 LLMClient.get_profile(ReporterAgent.NODE).read_api_key()
@@ -525,6 +526,10 @@ def main_run(args: argparse.Namespace) -> int:
         else:
             counts = QueueManager.load_identifier(extensive=args.extensive_defense_check)
             Console.detail("identifier queue: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
+            # detective 조사 단위: --area-source 의 영역마다 하나, 영역이 없으면 저장소 전체 하나
+            counts = QueueManager.load_detective(args.area_source)
+            Console.detail(f"detective queue ({args.area_source} areas): "
+                           + ", ".join(f"{k} {v}" for k, v in counts.items()))
         prefix, t = phase_prefix(4, PHASES, "hacking"), time.monotonic()
         if args.skip_lv2:
             Console.line(prefix + "skipped")
@@ -537,6 +542,17 @@ def main_run(args: argparse.Namespace) -> int:
                 detail_units(name, rs)
             status = hypothesis_counts()
             merged = count_rows("merged_hypothesis", "WHERE status = 'merged'")
+            # 체인 단계 회차별: 단위 수, 체인 가설 수, 확인 수, 확인된 것의 최고 CVSS (효과 측정용)
+            for p in (1, 2):
+                units = count_rows("queue", f"WHERE name = 'detective' AND item_kind = 'chain' AND item_key LIKE '{p}:%'")
+                if not units:
+                    continue
+                row = LiteConnector.query(
+                    "SELECT COUNT(*) AS n, SUM(status = 'success') AS ok, (SELECT MAX(cvss) FROM success "
+                    "WHERE origin = 'chain' AND chain_pass = ?) AS top FROM hypothesis WHERE origin = 'chain' "
+                    "AND chain_pass = ? AND status != 'superseded'", (p, p))[0]
+                Console.detail(f"chain pass {p}: {units} units, {row['n']} hypotheses, confirmed {row['ok'] or 0}"
+                               + (f", top CVSS {row['top']}" if row["top"] is not None else ""))
             Console.detail("hypotheses: " + ", ".join(f"{s} {status.get(s, 0)}"
                                                       for s in ("success", "abandoned", "open", "superseded"))
                            + f", merged {merged}")

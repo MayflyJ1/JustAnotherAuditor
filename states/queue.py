@@ -8,7 +8,8 @@ from states.db.tbl_queue import TblQueue
 from states.db.tbl_success import TblSuccess
 
 HACKER_CAUSES = ("env_error", "poc_error", "review_poc")                 # 다시 hacker 큐로
-IDENTIFIER_CAUSES = ("condition_unmet", "review_hypothesis")             # identifier 큐 recheck 로
+IDENTIFIER_CAUSES = ("condition_unmet", "review_hypothesis")             # identifier 큐 recheck 로 (detective 가설은 detective 큐)
+DETECTIVE_ORIGINS = ("detective", "chain")
 
 # 큐 항목 상태는 다음과 같음
 # pending: 아직 시도 안 함
@@ -52,6 +53,20 @@ class QueueManager:
             for g in control:
                 TblQueue.create("identifier", "control", g)
         return {"taint_path": len(taint), "peer_group": len(peers), "defense": len(defense), "control": len(control)}
+
+    # detective 조사 단위 적재: 출처 source 의 영역마다 area:<id>, 영역이 없으면 저장소 전체 repository:all 하나
+    # 이미 적재된 항목 (상태 무관) 은 건너뛴다. 반환: 종류별 개수
+    @classmethod
+    def load_detective(cls, source: str) -> dict[str, int]:
+        loaded = {(r["item_kind"], r["item_key"]) for r in LiteConnector.query(
+            "SELECT item_kind, item_key FROM queue WHERE name = 'detective'")}
+        areas = [str(r[0]) for r in LiteConnector.query("SELECT id FROM area WHERE source = ? ORDER BY id", (source,))]
+        items = [("area", a) for a in areas] or [("repository", "all")]
+        new = [i for i in items if i not in loaded]
+        with LiteConnector.transaction():
+            for kind, key in new:
+                TblQueue.create("detective", kind, key)
+        return {kind: sum(1 for k, _ in new if k == kind) for kind in ("area", "repository")}
 
     # --resume --reaudit: 다시 감사해 새로 생긴 control 묶음만 identifier 큐에 추가. 이미 적재된 묶음 (상태 무관) 은 건너뛴다
     @classmethod
@@ -118,6 +133,10 @@ class QueueManager:
             if cause in HACKER_CAUSES:
                 TblQueue.create("hacker", "hypothesis", str(h.id))
                 return "requeued hacker"
+            # detective, chain 가설은 지도 없이 만든 것이라 detective 가 다시 본다
+            if h.origin in DETECTIVE_ORIGINS:
+                TblQueue.create("detective", "recheck", str(h.id))
+                return "requeued detective recheck"
             TblQueue.create("identifier", "recheck", str(h.id))
             return "requeued identifier recheck"
 

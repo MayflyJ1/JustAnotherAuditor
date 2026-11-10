@@ -34,6 +34,12 @@ When the hypothesis has a `control_id`, the user message shows "Target handler a
 
 State the identities, the attack request, the effect and the baseline request in the README success condition.
 
+## Detective and chain hypotheses
+
+A hypothesis without a taint path or control record was found by reading the code directly. The user message shows its core location instead of path nodes; follow the steps in its description and confirm each one in the code.
+
+A chain hypothesis also shows its steps. Several steps use parts: earlier hypotheses whose proofs of concept already worked, with their directories, which you can read with `read_poc_file` and reuse. The proof of concept must run every step against the running target in one run, and each step must use what the previous step actually returned (an identifier, a token, a stored value, a file), taken from the target's responses or state. Do not hard-code, guess or insert those values yourself, for example by writing them into the database. Print the value each step obtains, and state in the README success condition how each step's output feeds the next.
+
 # Work loop
 
 1. Read the hypothesis, the path nodes (or, for a control hypothesis, the handler's control records) and the relevant target code.

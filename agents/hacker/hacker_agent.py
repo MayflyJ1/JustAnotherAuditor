@@ -13,6 +13,7 @@ from anthropic.lib.tools import ToolError
 import agents.sandbox as sdbx
 from agents.auditor.auditor_agent import CONTROLS_SQL
 from agents.base_image import BaseImageManager
+from agents.detective.chain_tools import select_parts
 from agents.identifier.identifier_agent import CERTAINTY, ROUTE_SQL
 from agents.recon.recon_agent import ReconAgent
 from agents.sandbox import Sandbox
@@ -201,7 +202,7 @@ class HackerAgent:
             *([s] if (s := BaseImageManager.format_hacker_section()) else []),
             table("Hypothesis", f"""
                 SELECT h.id, h.root_id, h.origin, h.descr, h.certainty, h.cvss, h.taint_path_id, {ROUTE_SQL},
-                       h.control_id, h.missing_check
+                       h.control_id, h.missing_check, h.location
                 FROM hypothesis h LEFT JOIN taint_paths tp ON tp.id = h.taint_path_id WHERE h.id = ?""", (hid,)),
             *cls._format_target(hid),
             table("Failures of this hypothesis lineage (poc_dir is readable with read_poc_file)", """
@@ -219,10 +220,26 @@ class HackerAgent:
         ])
 
     # taint path 가설: 경로 노드. control 가설: 대상 핸들러의 control 기록과 같은 묶음의 다른 기록
+    # detective / chain 가설: 지도 경로가 없다. 핵심 위치와 영역 (단계는 가설 설명에)
     @classmethod
     def _format_target(cls, hid: int) -> list[str]:
         table = ReconAgent._format_table
-        control_id = TblHypothesis.select(hid).control_id
+        h = TblHypothesis.select(hid)
+        control_id = h.control_id
+        if h.taint_path_id is None and control_id is None:
+            out = [f"## Target\nThis hypothesis was found by reading the code directly; it has no path in the code map. "
+                   f"Follow the steps in its description. Core location: {h.location}",
+                   table("Area it was found in", "SELECT id, name, descr, paths FROM area WHERE id = ?", (h.area_id,))
+                   if h.area_id is not None else "## Area it was found in\n(whole repository)"]
+            if h.origin == "chain":
+                parts = {p["id"]: p for p in select_parts()}
+                steps = LiteConnector.query("SELECT seq, part_id, location, effect FROM chain_step "
+                                            "WHERE hypothesis_id = ? ORDER BY seq", (hid,))
+                lines = ["seq\tpart_id\tlocation\teffect\tpart proof-of-concept directory (read_poc_file)"] + [
+                    f"{r['seq']}\t{r['part_id'] or '-'}\t{r['location']}\t{r['effect']}\t"
+                    f"{parts[r['part_id']]['poc_dir'] if r['part_id'] in parts else '-'}" for r in steps]
+                out.append(f"## Chain steps ({len(steps)})\n" + "\n".join(lines))
+            return out
         if control_id is None:
             return [table("Path nodes", """
                 SELECT n.seq, coalesce(fn.qualname, '<module>') AS function, f.path || ':' || n.line AS location,

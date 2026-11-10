@@ -30,7 +30,8 @@ HEADER_END = "<!-- end of AutoCVE header: the facts above come from the database
 # success 의 종류, sink, 진입점. taint path success 는 경로의 entrypoint 와 sink, control success 는
 # 핸들러의 라우트와 def 위치, 빠진 검사. s 는 success 별칭
 SUCCESS_COLUMNS = """
-    CASE WHEN s.control_id IS NULL THEN 'taint_path' ELSE 'control' END AS kind,
+    CASE WHEN s.control_id IS NOT NULL THEN 'control' WHEN s.taint_path_id IS NOT NULL THEN 'taint_path'
+         ELSE s.origin END AS kind, s.location,
     sf.path || ':' || sk.line AS sink, coalesce(e.route, ce.route) AS entry_route,
     coalesce(ef.path || ':' || e.line, cf.path || ':' || cfn.start_line) AS entry, s.missing_check"""
 SUCCESS_JOINS = """
@@ -298,6 +299,8 @@ class ReporterAgent:
                                    "before testing)", CONTROLS_SQL.format(extra="c.checks, c.note", where="c.id = ?"),
                                    (r["control_id"],)) + f"\nMissing check claimed: {r['missing_check']}")
                 continue
+            if r["taint_path_id"] is None:      # detective / chain: 지도 경로 없음. 단계는 가설 설명 (descr) 에
+                continue
             parts.append(table(f"Path nodes of success {r['id']}", """
                 SELECT n.seq, coalesce(fn.qualname, '<module>') || ' ' || f.path || ':' || n.line AS location, n.snippet
                 FROM taint_path_nodes n JOIN files f ON f.id = n.file_id LEFT JOIN functions fn ON fn.id = n.function_id
@@ -325,7 +328,8 @@ class ReporterAgent:
         for r in succ:
             where = (f"endpoint {r['entry_route'] or '-'} {r['entry'] or '-'}, missing check {r['missing_check']}"
                      if r["control_id"] is not None else
-                     f"entry {r['entry_route'] or '-'} {r['entry'] or '-'} -> sink {r['sink'] or '-'}")
+                     f"entry {r['entry_route'] or '-'} {r['entry'] or '-'} -> sink {r['sink'] or '-'}"
+                     if r["taint_path_id"] is not None else f"{r['kind']} finding at {r['location']} (no map path)")
             lines.append(f"  - success {r['id']} (hypothesis {r['hypothesis_id']}): {r['cwe']}, CVSS {r['cvss']} "
                          f"({r['cvss_vector']}), {where}, PoC poc/{decode_poc_dir(r['poc_dir'])}/"
                          + (f" SUSPECT: {r['suspect_reason']}" if r["suspect_reason"] else ""))
