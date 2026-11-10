@@ -129,34 +129,6 @@ CREATE TABLE control(
     note TEXT,
     source TEXT NOT NULL
 );
--- Threat 단계가 기록한 프로젝트 위협 모델. evidence 는 문서, 코드의 path:line. key 는 가설과 리포트가 가리키는 이름
-CREATE TABLE threat_attacker(
-    key TEXT PRIMARY KEY,
-    descr TEXT NOT NULL,
-    av TEXT NOT NULL CHECK (av IN ('N', 'A', 'L', 'P')),
-    pr TEXT NOT NULL CHECK (pr IN ('N', 'L', 'H')),
-    evidence TEXT NOT NULL
-);
-CREATE TABLE threat_asset(
-    key TEXT PRIMARY KEY,
-    descr TEXT NOT NULL,
-    impact TEXT NOT NULL,       -- 이 자산을 잃었을 때의 상한 "C:x/I:x/A:x"
-    evidence TEXT NOT NULL
-);
-CREATE TABLE threat_boundary(
-    key TEXT PRIMARY KEY,
-    attacker_key TEXT NOT NULL REFERENCES threat_attacker(key),
-    asset_key TEXT NOT NULL REFERENCES threat_asset(key),
-    descr TEXT NOT NULL,
-    access_paths TEXT NOT NULL, -- 이 공격자 입력이 자산에 닿을 수 있는 경로 (entrypoint, 연동, 파일 등). 하류 단계가 빠뜨리지 않게
-    evidence TEXT NOT NULL
-);
-CREATE TABLE threat_out_of_scope(
-    key TEXT PRIMARY KEY,
-    pattern TEXT NOT NULL,
-    quote TEXT NOT NULL,        -- 정책, 문서의 근거 문구
-    evidence TEXT NOT NULL
-);
 -- Lv2
 -- root_id: 가설 계보의 첫 hypothesis id. 최초 가설은 TblHypothesis.create() 가 INSERT 와 같은 SAVEPOINT 안에서 자기 id 로 채운다
 CREATE TABLE hypothesis(
@@ -164,16 +136,13 @@ CREATE TABLE hypothesis(
     root_id INTEGER REFERENCES hypothesis(id),
     route_hash TEXT NOT NULL,
     taint_path_id INTEGER REFERENCES taint_paths(id),
-    origin TEXT NOT NULL CHECK (origin IN ('taint_path', 'peers', 'defense', 'recheck', 'control', 'sink')),
+    origin TEXT NOT NULL CHECK (origin IN ('taint_path', 'peers', 'defense', 'recheck', 'control')),
     descr TEXT NOT NULL,
     certainty TEXT NOT NULL CHECK (certainty IN ('high', 'medium', 'low')),
     cvss REAL NOT NULL CHECK (cvss BETWEEN 0 AND 10),
     status TEXT NOT NULL CHECK (status IN ('open', 'success', 'abandoned', 'superseded')),
     control_id INTEGER REFERENCES control(id),   -- taint_path_id 와 control_id 중 정확히 하나
     missing_check TEXT,         -- control 가설의 빠진 검사 종류 (중복 확인 키). 값 범위는 등록 툴이 검사
-    attacker_key TEXT,          -- 위협 모델의 공격자 위치, 자산. 위협 모델이 없는 실행이면 NULL
-    asset_key TEXT,
-    scope_check TEXT,           -- 범위 밖 패턴에 해당하지 않는 이유
     CHECK ((taint_path_id IS NULL) != (control_id IS NULL)),
     CHECK ((control_id IS NULL) = (missing_check IS NULL))
 );
@@ -243,7 +212,7 @@ CREATE TABLE queue(
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL CHECK (name IN ('identifier', 'hacker', 'review', 'report')),
     item_kind TEXT NOT NULL CHECK (item_kind IN ('taint_path', 'peer_group', 'defense', 'recheck',
-                                                 'hypothesis', 'poc', 'group', 'control', 'sink')),
+                                                 'hypothesis', 'poc', 'group', 'control')),
     item_key TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'done', 'failed')),
     attempts INTEGER NOT NULL DEFAULT 0,
@@ -281,50 +250,6 @@ def create_tables() -> None:
     for name in names:
         LiteConnector.execute(f'DROP TABLE "{name}"')
     LiteConnector.executescript(SCHEMA)
-
-
-# 이전 스키마의 db (--resume, --report-only) 를 지금 SCHEMA 에 맞춘다. 이미 맞으면 그대로
-# 위협 모델 테이블과 hypothesis 열 추가, CHECK 에 'sink' 가 없는 queue, hypothesis 는 다시 만든다 (CHECK 는 ALTER 로 못 바꿈)
-THREAT_TABLES = ("threat_attacker", "threat_asset", "threat_boundary", "threat_out_of_scope")
-HYPOTHESIS_THREAT_COLUMNS = ("attacker_key", "asset_key", "scope_check")
-SINK_CHECK_TABLES = ("queue", "hypothesis")
-
-
-def _table_ddl(name: str) -> str:
-    return re.search(rf"CREATE TABLE {name}\(.*?\n\);", SCHEMA, re.S)[0]
-
-
-# SCHEMA 의 정의로 테이블을 새로 만들어 같은 이름의 열을 옮긴다. 인덱스도 SCHEMA 대로 다시
-# 다른 테이블이 이 테이블을 참조하므로 foreign_keys 를 끄고 (트랜잭션 밖에서만 바뀐다) 한 트랜잭션으로
-def _rebuild_table(name: str) -> None:
-    old_cols = [r["name"] for r in LiteConnector.query(f"SELECT name FROM pragma_table_info('{name}')")]
-    LiteConnector.execute("PRAGMA foreign_keys=OFF")
-    try:
-        with LiteConnector.transaction():
-            LiteConnector.execute(_table_ddl(name).replace(f"CREATE TABLE {name}(", f"CREATE TABLE {name}__new(", 1))
-            new_cols = [r["name"] for r in LiteConnector.query(f"SELECT name FROM pragma_table_info('{name}__new')")]
-            common = ", ".join(c for c in new_cols if c in old_cols)
-            LiteConnector.execute(f"INSERT INTO {name}__new ({common}) SELECT {common} FROM {name}")
-            LiteConnector.execute(f"DROP TABLE {name}")
-            LiteConnector.execute(f"ALTER TABLE {name}__new RENAME TO {name}")
-            for ddl in re.findall(rf"CREATE (?:UNIQUE )?INDEX \w+ ON {name}\(.*?;", SCHEMA):
-                LiteConnector.execute(ddl)
-    finally:
-        LiteConnector.execute("PRAGMA foreign_keys=ON")
-
-
-def upgrade_schema() -> None:
-    for name in THREAT_TABLES:
-        if not LiteConnector.scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name = ?", (name,)):
-            LiteConnector.executescript(_table_ddl(name))
-    have = {r["name"] for r in LiteConnector.query("SELECT name FROM pragma_table_info('hypothesis')")}
-    for col in HYPOTHESIS_THREAT_COLUMNS:
-        if col not in have:
-            LiteConnector.execute(f"ALTER TABLE hypothesis ADD COLUMN {col} TEXT")
-    for name in SINK_CHECK_TABLES:
-        sql = LiteConnector.scalar("SELECT sql FROM sqlite_master WHERE type='table' AND name = ?", (name,))
-        if "'sink'" not in sql:
-            _rebuild_table(name)
 
 
 def _read_csv(path: Path) -> list[dict]:

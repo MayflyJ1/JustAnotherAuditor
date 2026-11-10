@@ -151,13 +151,8 @@ class Sandbox:
         if cls.semaphore is None:
             raise RuntimeError("Sandbox is not initialized")
         dockerfile = poc_dir / "Dockerfile"
-
-        if dockerfile.is_file():
-            value = read_from_image(dockerfile.read_text(encoding="utf-8", errors="replace"))
-        else:
-            value = None
-        extra = {"from": value}
-        
+        extra = {"from": read_from_image(dockerfile.read_text(encoding="utf-8", errors="replace"))
+                 if dockerfile.is_file() else None}
         async with cls.semaphore:
             build = await cls._run_step("build", [
                 "docker", "build", "--progress=plain", "-t", tag,

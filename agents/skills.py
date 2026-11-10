@@ -9,7 +9,7 @@ from anthropic.lib.tools import ToolError
 from agents.tools import MAX_FILE_BYTES, LoggedAsyncTool, _grep_files, _read_lines
 
 SKILL_FILE = "SKILL.md"
-KNOWN_NODES = ("threat_agent", "recon_agent", "auditor_agent", "identifier", "hacker", "reviewer", "reporter")
+KNOWN_NODES = ("recon_agent", "auditor_agent", "identifier", "hacker", "reviewer", "reporter")
 
 
 @dataclass(frozen=True)

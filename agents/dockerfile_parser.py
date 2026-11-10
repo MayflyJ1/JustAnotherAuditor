@@ -38,7 +38,8 @@ def _has_from_flag(line: str) -> bool:
 
 
 # PoC Dockerfile 에서 base 로 쓸 부분. 대상이 아니면 None
-# None: FROM 이 없거나 둘 이상 (multi-stage), COPY --from=target 이 없음, RUN 이 없음
+# 첫 FROM 부터 PoC 컨텍스트에서 가져오는 첫 COPY/ADD 직전까지, CMD, ENTRYPOINT 는 뺀다
+# None: FROM 이 없거나 둘 이상 (multi-stage), COPY --from=target 이 없음, RUN 이 없음 (설치가 없으면 이득 없음)
 def derive_base_dockerfile(text: str) -> Optional[str]:
     items = _instructions(text)
     if sum(_instruction(l) == "FROM" for l, _ in items) != 1:

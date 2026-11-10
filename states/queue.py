@@ -9,15 +9,6 @@ from states.db.tbl_success import TblSuccess
 
 HACKER_CAUSES = ("env_error", "poc_error", "review_poc")                 # 다시 hacker 큐로
 IDENTIFIER_CAUSES = ("condition_unmet", "review_hypothesis")             # identifier 큐 recheck 로
-# sink 단위 (sink 에서 거꾸로) 대상 종류. 코드, 명령 실행, 역직렬화, 템플릿, 파일 쓰기, 요청 (SSRF), xpath, ldap, 디코딩
-# filesystem_access 는 수가 많아 (romm 325) 제외. sinkable.kind 는 codeql 이름과 recon (llm) 이 쓴 이름이 섞여 있다
-SINK_KINDS = ("code_execution", "command_execution", "deserialization", "template_construction", "filesystem_write",
-              "http_client_request", "outgoing_http_request", "xpath_execution", "ldap_filter", "ldap_basedn",
-              "decoding")
-# 단위 키: sink 를 담은 함수 id, 함수 밖 (모듈 수준) 이면 file<file_id>
-SINK_UNITS_SQL = f"""
-    SELECT coalesce(CAST(function_id AS TEXT), 'file' || file_id) AS item_key FROM sinkable
-    WHERE kind IN ({", ".join(f"'{k}'" for k in SINK_KINDS)}) GROUP BY item_key ORDER BY MIN(id)"""
 
 # 큐 항목 상태는 다음과 같음
 # pending: 아직 시도 안 함
@@ -50,7 +41,6 @@ class QueueManager:
                 "SELECT d.id, d.kind, EXISTS (SELECT 1 FROM defense_sites s WHERE s.defense_id = d.id) AS has_site "
                 "FROM defense d ORDER BY d.id")
             if extensive or r["kind"] != "name_heuristic" or r["has_site"]]
-        sinks = [r["item_key"] for r in LiteConnector.query(SINK_UNITS_SQL)]
 
         with LiteConnector.transaction():
             for h in taint:
@@ -61,21 +51,7 @@ class QueueManager:
                 TblQueue.create("identifier", "defense", str(d))
             for g in control:
                 TblQueue.create("identifier", "control", g)
-            for k in sinks:
-                TblQueue.create("identifier", "sink", k)
-        return {"taint_path": len(taint), "peer_group": len(peers), "defense": len(defense), "control": len(control),
-                "sink": len(sinks)}
-
-    # --resume --add-sink-units: sink 단위가 없던 실행에 sink 단위를 추가. 이미 적재된 단위 (상태 무관) 는 건너뛴다
-    @classmethod
-    def load_sink_units(cls) -> int:
-        loaded = {r["item_key"] for r in LiteConnector.query(
-            "SELECT item_key FROM queue WHERE name = 'identifier' AND item_kind = 'sink'")}
-        keys = [r["item_key"] for r in LiteConnector.query(SINK_UNITS_SQL) if r["item_key"] not in loaded]
-        with LiteConnector.transaction():
-            for k in keys:
-                TblQueue.create("identifier", "sink", k)
-        return len(keys)
+        return {"taint_path": len(taint), "peer_group": len(peers), "defense": len(defense), "control": len(control)}
 
     # --resume --reaudit: 다시 감사해 새로 생긴 control 묶음만 identifier 큐에 추가. 이미 적재된 묶음 (상태 무관) 은 건너뛴다
     @classmethod

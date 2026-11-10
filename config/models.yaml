@@ -2,11 +2,9 @@ profiles:
   cheap:  {sdk: anthropic, model: deepseek-v4-pro, api_key_env: DEEPSEEK_API_KEY, base_url: https://api.deepseek.com/anthropic}
   strong: {sdk: anthropic, model: claude-opus-4-8, api_key_env: ANTHROPIC_API_KEY, params: {thinking: {type: adaptive}, output_config: {effort: high}, cache_control: {type: ephemeral}}}
 routing:
-  threat_agent: strong
   recon_agent: cheap
   auditor_agent: strong
   identifier: cheap
-  identifier_sink: strong
   hacker: cheap
   reviewer: strong
   reporter: cheap
@@ -15,7 +13,6 @@ budgets:
     default: 150_000
     recon_agent: 150_000  # task = entrypoint 또는 모듈
     identifier: 300_000   # task = hypothesis
-    identifier_sink: 300_000
     hacker: 300_000
   per_run_usd: null      # 런 = 프로젝트 1개 스캔. null 이면 무제한
 prices:

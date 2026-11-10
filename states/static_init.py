@@ -60,7 +60,6 @@ class StaticInitializer:
     exec_network_none: bool = False   # --exec-network-none. PoC run 단계 네트워크 차단
     docker_concurrency: Optional[int] = None   # --docker-concurrency. None 이면 sandbox.SANDBOX_CONCURRENCY
     security_policy_paths: tuple[Path, ...] = ()   # --security-policy (반복). 비면 대상에서 탐색
-    advisories_path: Optional[Path] = None   # --advisories. 운영자가 준 공개 advisory 파일 (Threat 단계 입력)
     report_lang: str = "English"      # --report-lang. 자유 문자열 그대로 Reporter 단위 입력에
     # skill 지식 베이스. skill 없음 비교 실행은 빈 디렉터리로 바꾼다
     skills_path: Path = SKILLS_DIR
@@ -120,10 +119,6 @@ class StaticInitializer:
         else:
             paths = discover_policy_files(cls.target_path)
         SecurityPolicy.sources = [read_policy(p) for p in paths]
-        if cls.advisories_path is not None:
-            if not Path(cls.advisories_path).is_file():
-                raise InitializeFailedError(f"advisories is not a file({cls.advisories_path})")
-            cls.advisories_path = Path(cls.advisories_path).resolve()
 
     # run_dir/policy/ 에 판정에 쓴 문서 사본
     @classmethod
@@ -149,12 +144,6 @@ class StaticInitializer:
         if cls.db_path is None:
             raise InitializeFailedError("db_path")
         LiteConnector.init(cls.db_path)
-
-    # 이전 스키마의 db 를 지금 스키마에 맞춤 (db_build 가 이 모듈을 import 해서 지연 import)
-    @classmethod
-    def init_schema_upgrade(cls) -> None:
-        from states.db.db_build import upgrade_schema
-        upgrade_schema()
 
     # 새 실행: codeql 실행 가능 여부만 확인. 디렉터리는 init_run_dir 에서 run_dir/codeql
     # reuse: out_root/*/codeql 중 산출물이 모두 있고 paths-ignore 가 exclude 와 같은 가장 최근 디렉터리
@@ -210,7 +199,6 @@ class StaticInitializer:
         cls.init_side_logstore(run, "logs_report")
         cls.init_llm()
         cls.init_db()
-        cls.init_schema_upgrade()
 
     # --resume RUN_DIR: FATAL_STATUS 로 멈춘 실행의 db (RUN_DIR/map.sqlite) 와 poc 로 Lv2 부터 다시
     # codeql, 새 run_dir 없음. 정책은 같은 규칙으로 다시 읽고 사본 (RUN_DIR/policy) 은 그대로. 로그는 RUN_DIR/logs_resume_<UTC>/
@@ -228,7 +216,6 @@ class StaticInitializer:
         cls.init_side_logstore(run, "logs_resume")
         cls.init_llm()
         cls.init_db()
-        cls.init_schema_upgrade()
         cls.init_sandbox()
         cls.init_base_image()
 
@@ -354,7 +341,6 @@ class StaticInitializer:
         cls.exec_network_none = False
         cls.docker_concurrency = None
         cls.security_policy_paths = ()
-        cls.advisories_path = None
         cls.report_lang = "English"
         cls.skills_path, cls.skills = SKILLS_DIR, []
         SecurityPolicy.sources = []
