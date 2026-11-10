@@ -135,7 +135,7 @@ class QueueManager:
             h.cvss = cvss
             TblSuccess.create(h.id, h.root_id, h.route_hash, h.taint_path_id, h.origin, h.descr, h.certainty, h.cvss,
                               c.failed_hacker, c.failed_identifier, success_descr, attempt, poc_dir, log_ref,
-                              cwe, cvss_vector, h.control_id, h.missing_check)
+                              cwe, cvss_vector, h.control_id, h.missing_check, h.location, h.area_id, h.chain_pass)
             h.status = "success"
             h.upsert()
             TblQueue.set_status(queue_id, "done")
