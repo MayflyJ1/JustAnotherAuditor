@@ -149,6 +149,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="지난 실행 디렉터리 (results/<target>/<UTC>) 의 map.sqlite 와 poc 로 Reporter 만 다시 실행")
     ap.add_argument("--resume", type=Path, default=None, metavar="RUN_DIR",
                     help="Lv2 에서 멈춘 실행 디렉터리 (results/<target>/<UTC>) 를 이어서 실행. 지도, recon, audit 은 다시 하지 않는다")
+    ap.add_argument("--add-sink-units", action="store_true",
+                    help="--resume 과 함께: sink 단위 (고가치 sink 에서 거꾸로 추적) 가 없던 run 에 sink 단위를 identifier 큐에 추가")
     ap.add_argument("--reaudit", action="store_true",
                     help="--resume 과 함께: control 기록이 빠진 audit 단위만 다시 감사하고 새 control 을 identifier 큐에 추가 "
                          "(크레딧 부족 등으로 audit 단위가 실패한 run)")
@@ -416,6 +418,9 @@ def main_run(args: argparse.Namespace) -> int:
     if args.reaudit and not resume:
         Console.error("--reaudit requires --resume")
         return 1
+    if args.add_sink_units and not resume:
+        Console.error("--add-sink-units requires --resume")
+        return 1
     if resume:
         bad = [flag for attr, flag in RESUME_CONFLICTS if getattr(args, attr) not in (None, False, [])]
         if bad:
@@ -457,7 +462,7 @@ def main_run(args: argparse.Namespace) -> int:
         if args.reaudit:
             LLMClient.get_profile(AuditorAgent.NODE).read_api_key()
         if not args.skip_lv2:
-            for node in (IdentifierAgent.NODE, HackerAgent.NODE, ReviewerAgent.NODE):
+            for node in (IdentifierAgent.NODE, IdentifierAgent.SINK_NODE, HackerAgent.NODE, ReviewerAgent.NODE):
                 LLMClient.get_profile(node).read_api_key()
             if not args.skip_report:
                 LLMClient.get_profile(ReporterAgent.NODE).read_api_key()
@@ -532,9 +537,11 @@ def main_run(args: argparse.Namespace) -> int:
         # [5/6] hacking: identifier 큐 적재 후 세 에이전트 동시 실행. resume 이면 큐는 그대로, 중단 때 running 이던 항목만 pending 으로
         if resume:
             added = QueueManager.load_new_controls() if args.reaudit else 0
+            sinks = QueueManager.load_sink_units() if args.add_sink_units else 0
             Console.detail(f"resume: recovered {QueueManager.recover()} running queue items, "
                            f"{count_rows('queue', "WHERE status = 'pending'")} pending"
-                           + (f", {added} new control items (reaudit)" if args.reaudit else ""))
+                           + (f", {added} new control items (reaudit)" if args.reaudit else "")
+                           + (f", {sinks} new sink units" if args.add_sink_units else ""))
         else:
             counts = QueueManager.load_identifier(extensive=args.extensive_defense_check)
             Console.detail("identifier queue: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
@@ -551,6 +558,8 @@ def main_run(args: argparse.Namespace) -> int:
             status = hypothesis_counts()
             merged = count_rows("merged_hypothesis", "WHERE status = 'merged'")
             # 위협 모델에 없는 공격자, 자산으로 등록된 가설 수: threat 단계가 놓친 것의 측정값
+            Console.detail(f"hypotheses from sink units: {count_rows('hypothesis', "WHERE origin = 'sink'")} "
+                           f"(confirmed {count_rows('hypothesis', "WHERE origin = 'sink' AND status = 'success'")})")
             Console.detail(f"hypotheses outside the threat model: "
                            f"{count_rows('hypothesis', "WHERE attacker_key = 'other' OR asset_key = 'other'")}")
             Console.detail("hypotheses: " + ", ".join(f"{s} {status.get(s, 0)}"

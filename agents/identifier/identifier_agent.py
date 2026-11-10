@@ -1,5 +1,6 @@
 # Identifier 에이전트
 # 단위 = identifier 큐 항목 하나 = LLMClient.run_tools_async() 1회 (대화 1회)
+#   sink:<function_id | file<id>>: 고가치 sink 를 담은 함수에서 거꾸로 호출자를 따라 공격자 입력을 찾는다 (taint path 유무와 무관)
 #   tp:<route_hash> 
 #   peers:<group_id>
 #   defense:<defense_id>: 방어에 막히지 않는 경로를 hypothesis 로 등록
@@ -14,7 +15,7 @@ from pathlib import Path
 from anthropic.lib.tools import ToolError
 
 from agents.auditor.auditor_agent import CONTROLS_SQL
-from agents.recon.recon_agent import ReconAgent, add_taint_path
+from agents.recon.recon_agent import ReconAgent, add_entrypoint, add_taint_path
 from agents.skills import build_skill_read_tools, format_skill_catalog
 from agents.tools import READ_TOOLS_ASYNC, LoggedAsyncTool, make_async
 from states.db.db import LiteConnector
@@ -27,7 +28,7 @@ from states.db.tbl_taint_paths import TblTaintPaths
 from states.llm.client import (FATAL_STATUS, PERMANENT_STATUS, REFUSAL, LLMClient, ProviderError, Unit, UnitResult,
                                describe_refusal)
 from states.logstore import LogStore
-from states.queue import QueueManager
+from states.queue import SINK_KINDS, QueueManager
 from states.static_init import StaticInitializer
 from states.threat_model import find_asset, find_attacker, format_threat_section, has_threat_model
 
@@ -38,6 +39,7 @@ MISSING_CHECKS = ("authentication", "role", "ownership", "business_logic", "othe
 
 # 단위 정보가 필요 없는 툴은 인스턴스 하나를 모든 단위가 공유
 ADD_TAINT_PATH = make_async(add_taint_path)
+ADD_ENTRYPOINT = make_async(add_entrypoint)   # sink 단위: 공격자 입력이 들어오는 곳이 지도에 없을 때 (파일 처리, task 등)
 
 # 경로 노드를 "qualname@path:line -> ..." 로. tp 는 바깥 쿼리의 taint_paths 별칭
 ROUTE_SQL = """(SELECT group_concat(coalesce(fn.qualname, '<module>') || '@' || nf.path || ':' || n.line, ' -> ')
@@ -66,6 +68,7 @@ class UnitKindIdentifier(Enum):
     DEFENSE = "defense"      # defense 한 개
     CONTROL = "control"      # Auditor 묶음 하나 (control.group_key)
     RECHECK = "recheck"      # condition_unmet 으로 돌아온 hypothesis
+    SINK = "sink"            # 고가치 sink 를 담은 함수 하나 (함수 밖이면 file<file_id>)
 
 
 @dataclass(frozen=True)
@@ -77,17 +80,21 @@ class UnitIdentifier(Unit):
 
 QUEUE_KIND = {"taint_path": UnitKindIdentifier.TAINT_PATH, "peer_group": UnitKindIdentifier.PEERS,
               "defense": UnitKindIdentifier.DEFENSE, "control": UnitKindIdentifier.CONTROL,
-              "recheck": UnitKindIdentifier.RECHECK}
+              "recheck": UnitKindIdentifier.RECHECK, "sink": UnitKindIdentifier.SINK}
 ORIGIN = {UnitKindIdentifier.TAINT_PATH: "taint_path", UnitKindIdentifier.PEERS: "peers",
           UnitKindIdentifier.DEFENSE: "defense", UnitKindIdentifier.CONTROL: "control",
-          UnitKindIdentifier.RECHECK: "recheck"}
+          UnitKindIdentifier.RECHECK: "recheck", UnitKindIdentifier.SINK: "sink"}
+CALLER_DEPTH = 6     # sink 단위 입력의 역호출 그래프 단계 수
+CALLER_MAX = 50      # 단계당 호출 지점 상한
 
 
 
 class IdentifierAgent:
     NODE = "identifier"
+    SINK_NODE = "identifier_sink"     # sink 단위만 다른 모델로 (routing). skill 목차는 NODE 것을 같이 쓴다
     PROMPT = Path(__file__).resolve().parent / "prompts" / "identifier_prompt.v1.md"
     MAX_ITERATIONS = 30
+    SINK_MAX_ITERATIONS = 50
     MAX_TOKENS = 16000
 
     def __init__(self, *a, **kw) -> None:
@@ -158,6 +165,9 @@ class IdentifierAgent:
                     (did,)),
             ])
 
+        if unit.kind == UnitKindIdentifier.SINK:
+            return cls.summarize_sink(unit, head)
+
         if unit.kind == UnitKindIdentifier.CONTROL:
             group = unit.item_key
             handlers = ("SELECT e.function_id FROM control c JOIN entrypoints e ON e.id = c.entrypoint_id "
@@ -199,6 +209,94 @@ class IdentifierAgent:
                 FROM failure f JOIN hypothesis h ON h.id = f.hypothesis_id
                 WHERE h.root_id = (SELECT root_id FROM hypothesis WHERE id = ?) ORDER BY f.id""", (hid,)),
         ])
+
+    # sink 단위 입력: 이 함수의 고가치 sink, 역호출 그래프 (CALLER_DEPTH 단계, 단계당 CALLER_MAX), sink 로 들어오는 taint path,
+    # 같은 sink 의 기존 가설, 함수와 호출자의 방어 위치
+    # 호출은 callee_id (이름이 함수 하나로 풀린 경우) 와, 풀리지 않은 호출 중 이름이 같은 것 (name match) 을 함께 따른다
+    @classmethod
+    def summarize_sink(cls, unit: UnitIdentifier, head: str) -> str:
+        table = ReconAgent._format_table
+        kinds = ", ".join(f"'{k}'" for k in SINK_KINDS)
+        key = unit.item_key
+        if key.startswith("file"):
+            where, params = f"s.function_id IS NULL AND s.file_id = ? AND s.kind IN ({kinds})", (int(key[4:]),)
+            fid = None
+        else:
+            fid = int(key)
+            where, params = f"s.function_id = ? AND s.kind IN ({kinds})", (fid,)
+        sink_ids = [r["id"] for r in LiteConnector.query(f"SELECT s.id FROM sinkable s WHERE {where}", params)]
+        marks = ",".join("?" * len(sink_ids)) or "NULL"
+        parts = [
+            f"{head}\nWork backwards from these sinks to every input an attacker controls.",
+            table("Sinks in this unit", f"""
+                SELECT s.id AS sinkable_id, s.kind, s.callee_name, s.sink_poss, f.path || ':' || s.line AS location,
+                       coalesce(fn.qualname, '<module>') AS in_function, s.source
+                FROM sinkable s JOIN files f ON f.id = s.file_id LEFT JOIN functions fn ON fn.id = s.function_id
+                WHERE {where} ORDER BY s.line""", params),
+        ]
+        if fid is not None:
+            parts.append(table("Function containing the sinks", """
+                SELECT fn.id AS function_id, fn.qualname, f.path || ':' || fn.start_line || '-' || fn.end_line AS span,
+                       (SELECT group_concat(e.kind || ' ' || e.route, '; ') FROM entrypoints e
+                        WHERE e.function_id = fn.id) AS entrypoints
+                FROM functions fn JOIN files f ON f.id = fn.file_id WHERE fn.id = ?""", (fid,)))
+            callers, chain_fns = cls.find_callers(fid)
+            parts.append(callers)
+        else:
+            chain_fns = []
+        parts += [
+            table("Taint paths into these sinks", PATHS_SQL.format(where=f"tp.sinkable_id IN ({marks})"),
+                  tuple(sink_ids)),
+            table("Hypotheses already registered on these sinks", f"""
+                SELECT h.id, h.status, h.origin, substr(h.descr, 1, 300) AS descr FROM hypothesis h
+                JOIN taint_paths tp ON tp.id = h.taint_path_id WHERE tp.sinkable_id IN ({marks}) ORDER BY h.id""",
+                  tuple(sink_ids)),
+        ]
+        fns = ([fid] if fid is not None else []) + chain_fns
+        if fns:
+            parts.append(table("Defense sites in the function and its callers",
+                               SITES_SQL.format(where=f"ds.function_id IN ({','.join('?' * len(fns))})"), tuple(fns)))
+        return "\n\n".join(parts)
+
+    # 역호출 그래프 표와 그 안의 호출자 함수 id. 단계마다 바로 아래 단계 함수들을 부르는 호출 지점
+    @staticmethod
+    def find_callers(fid: int) -> tuple[str, list[int]]:
+        lines = ["depth\tcalls\tcaller_function_id\tcaller\tcall_site\tresolution\tcaller_entrypoints"]
+        seen, level, chain = {fid}, [fid], []
+        notes = []
+        for depth in range(1, CALLER_DEPTH + 1):
+            marks = ",".join("?" * len(level))
+            rows = LiteConnector.query(f"""
+                SELECT c.caller_id, c.caller_qualname, f.path || ':' || c.line AS call_site, t.qualname AS callee,
+                       CASE WHEN c.callee_id IS NOT NULL THEN 'resolved'
+                            ELSE 'name match (' || (SELECT COUNT(*) FROM functions x WHERE x.name = t.name)
+                                 || ' functions share the name)' END AS resolution,
+                       (SELECT group_concat(e.kind || ' ' || e.route, '; ') FROM entrypoints e
+                        WHERE e.function_id = c.caller_id) AS entrypoints
+                FROM functions t JOIN calls c ON c.callee_id = t.id
+                     OR (c.callee_id IS NULL AND c.callee_name = t.name)
+                JOIN files f ON f.id = c.file_id
+                WHERE t.id IN ({marks}) ORDER BY c.callee_id IS NULL, f.path, c.line""", level)
+            if not rows:
+                break
+            if len(rows) > CALLER_MAX:
+                notes.append(f"depth {depth}: {len(rows)} call sites, showing first {CALLER_MAX}")
+            nxt = []
+            for r in rows[:CALLER_MAX]:
+                lines.append("\t".join("NULL" if v is None else str(v) for v in (
+                    depth, r["callee"], r["caller_id"], r["caller_qualname"], r["call_site"], r["resolution"],
+                    r["entrypoints"])))
+                if r["caller_id"] is not None and r["caller_id"] not in seen:
+                    seen.add(r["caller_id"])
+                    nxt.append(r["caller_id"])
+            chain += nxt
+            level = nxt
+            if not level:
+                break
+        title = (f"## Callers, up to {CALLER_DEPTH} levels up ({len(lines) - 1} call sites; caller_entrypoints marks "
+                 "callers that are entrypoints; name matches may be wrong, and calls through framework dispatch, "
+                 "callbacks, tasks or sockets do not appear, so use query_map and grep for those)")
+        return "\n".join([title, *lines, *notes]), chain
 
     # 단위 입력 = 지도 요약 + 위협 모델 절 (있을 때)
     @classmethod
@@ -368,6 +466,8 @@ class IdentifierAgent:
         if unit.kind == UnitKindIdentifier.CONTROL or (
                 target is not None and TblHypothesis.select(target).control_id is not None):
             tools = READ_TOOLS_ASYNC + [LoggedAsyncTool(add_control_hypothesis)]
+        elif unit.kind == UnitKindIdentifier.SINK:
+            tools = READ_TOOLS_ASYNC + [ADD_ENTRYPOINT, ADD_TAINT_PATH, LoggedAsyncTool(add_hypothesis)]
         else:
             tools = READ_TOOLS_ASYNC + [ADD_TAINT_PATH, LoggedAsyncTool(add_hypothesis)]
         if target is not None:
@@ -395,10 +495,11 @@ class IdentifierAgent:
         unit = cls.to_unit(row)
         permanent = False
         try:
+            sink = unit.kind == UnitKindIdentifier.SINK
             r = await LLMClient.run_tools_async(
-                node=cls.NODE, task_key=unit.key, system=cls.read_system_prompt(),
+                node=cls.SINK_NODE if sink else cls.NODE, task_key=unit.key, system=cls.read_system_prompt(),
                 messages=[{"role": "user", "content": cls.format_input(unit)}], tools=cls.build_tools(unit),
-                max_tokens=cls.MAX_TOKENS, max_iterations=cls.MAX_ITERATIONS)
+                max_tokens=cls.MAX_TOKENS, max_iterations=cls.SINK_MAX_ITERATIONS if sink else cls.MAX_ITERATIONS)
         except ProviderError as exc:
             result = UnitResult(unit.key, "failed", "provider_error", exc.iterations, str(exc))
             if exc.status in FATAL_STATUS:
