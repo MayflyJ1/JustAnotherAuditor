@@ -15,7 +15,7 @@ from anthropic.lib.tools import ToolError
 from agents.detective.area_tools import (build_area_tool, find_detective_area_gaps, is_covered, list_code_files,
                                          split_lines)
 from agents.detective.chain_tools import (CATALOG_TEXT_MAX, SEED_TEXT_MAX, find_part_area, format_parts,
-                                          list_investigated_areas, select_part, select_parts, select_seeds)
+                                          list_chain_areas, select_part, select_parts, select_seeds)
 from agents.detective.detective_session import DetectiveKind, DetectiveSession, build_finish_tool
 from agents.identifier.identifier_agent import CERTAINTY, MISSING_CHECKS
 from agents.tools import READ_TOOLS_ASYNC, LoggedAsyncTool, load_lines
@@ -189,7 +189,7 @@ class DetectiveAgent:
     @classmethod
     def summarize_chain(cls, unit: UnitDetective, session: DetectiveSession) -> str:
         chain_pass, key = unit.item_key.split(":")
-        areas = list_investigated_areas()
+        areas = list_chain_areas()
         seeds = [p for p in select_seeds(int(chain_pass)) if find_part_area(p, areas) == key]
         parts = select_parts()
         if key == "all":

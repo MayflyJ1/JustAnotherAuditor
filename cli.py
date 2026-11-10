@@ -11,6 +11,8 @@ from pathlib import Path
 import agents.hacker.hacker_agent as hacker_mod
 import agents.sandbox as sandbox_mod
 from agents.auditor.auditor_agent import AuditorAgent
+from agents.detective.area_tools import has_areas
+from agents.detective.chain_tools import plan_chain_pass
 from agents.detective.detective_agent import DetectiveAgent
 from agents.hacker.hacker_agent import HackerAgent
 from agents.identifier.identifier_agent import IdentifierAgent
@@ -151,6 +153,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="지난 실행 디렉터리 (results/<target>/<UTC>) 의 map.sqlite 와 poc 로 Reporter 만 다시 실행")
     ap.add_argument("--resume", type=Path, default=None, metavar="RUN_DIR",
                     help="Lv2 에서 멈춘 실행 디렉터리 (results/<target>/<UTC>) 를 이어서 실행. 지도, recon, audit 은 다시 하지 않는다")
+    ap.add_argument("--detective", action="store_true",
+                    help="--resume 과 함께: 지난 실행에 detective 조사 단위를 추가 (영역이 없으면 --area-source 로 먼저 만든다). "
+                         "조사가 끝나면 체인 단계가 이어진다")
+    ap.add_argument("--chain", action="store_true",
+                    help="--resume 과 함께: 지난 실행의 결과 (PoC 가 성공한 가설) 로 체인 단계만 실행. 시드는 --area-source "
+                         "출처의 영역으로 나눈다 (없으면 먼저 만든다)")
     ap.add_argument("--reaudit", action="store_true",
                     help="--resume 과 함께: control 기록이 빠진 audit 단위만 다시 감사하고 새 control 을 identifier 큐에 추가 "
                          "(크레딧 부족 등으로 audit 단위가 실패한 run)")
@@ -406,10 +414,38 @@ def main(argv: list[str] | None = None) -> int:
         restore()
 
 
+# --resume --detective / --chain: 영역이 없으면 --area-source 로 만들고, 조사 단위 또는 체인 1회차를 적재. 반환: 영역 대화 결과
+def add_detective_stage(args: argparse.Namespace) -> list:
+    results = []
+    if not has_areas(args.area_source):
+        Console.status(f"resume: making areas ({args.area_source})...")
+        areas = ReconAgent.run_areas_async() if args.area_source == "recon" else DetectiveAgent.run_plan_async()
+        results.append(asyncio.run(areas))
+        Console.clear_status()
+        Console.line(f"  areas   {count_rows('area', f"WHERE source = '{args.area_source}'")} ({args.area_source}, "
+                     f"{results[-1].status})")
+    if args.detective:
+        counts = QueueManager.load_detective(args.area_source)
+        Console.line("  detective  " + ", ".join(f"{k} {v}" for k, v in counts.items()))
+    else:
+        Console.line(f"  chain   pass 1: {plan_chain_pass(args.area_source)} units")
+    return results
+
+
 def main_run(args: argparse.Namespace) -> int:
     resume = args.resume is not None
     if args.reaudit and not resume:
         Console.error("--reaudit requires --resume")
+        return 1
+    for flag, on in (("--detective", args.detective), ("--chain", args.chain)):
+        if on and not resume:
+            Console.error(f"{flag} requires --resume")
+            return 1
+    if args.detective and args.chain:
+        Console.error("--detective already runs the chain stage after the investigation; use one of them")
+        return 1
+    if (args.detective or args.chain) and args.skip_lv2:
+        Console.error("--detective and --chain run in the hacking phase; they cannot be used with --skip-lv2")
         return 1
     if resume:
         bad = [flag for attr, flag in RESUME_CONFLICTS if getattr(args, attr) not in (None, False, [])]
@@ -439,7 +475,7 @@ def main_run(args: argparse.Namespace) -> int:
             StaticInitializer.init_all()
         restore_logging = install_logging(StaticInitializer.log_currdir / "python.log", Console.verbose)
         print_header("resume" if resume else "")
-        if resume and not count_rows("queue", "WHERE name = 'identifier'"):
+        if resume and not (args.detective or args.chain) and not count_rows("queue", "WHERE name = 'identifier'"):
             raise InitializeFailedError(f"identifier queue not loaded in {StaticInitializer.db_path}; rerun from the start")
 
         # 사전 키 누락 검사
@@ -451,6 +487,8 @@ def main_run(args: argparse.Namespace) -> int:
                 LLMClient.get_profile(DetectiveAgent.NODE).read_api_key()
         if args.reaudit:
             LLMClient.get_profile(AuditorAgent.NODE).read_api_key()
+        if (args.detective or args.chain) and args.area_source == "recon":
+            LLMClient.get_profile(ReconAgent.NODE).read_api_key()
         if not args.skip_lv2:
             for node in (IdentifierAgent.NODE, DetectiveAgent.NODE, HackerAgent.NODE, ReviewerAgent.NODE):
                 LLMClient.get_profile(node).read_api_key()
@@ -523,6 +561,9 @@ def main_run(args: argparse.Namespace) -> int:
             Console.detail(f"resume: recovered {QueueManager.recover()} running queue items, "
                            f"{count_rows('queue', "WHERE status = 'pending'")} pending"
                            + (f", {added} new control items (reaudit)" if args.reaudit else ""))
+            if args.detective or args.chain:
+                stage = "areas"
+                attempts += add_detective_stage(args)
         else:
             counts = QueueManager.load_identifier(extensive=args.extensive_defense_check)
             Console.detail("identifier queue: " + ", ".join(f"{k} {v}" for k, v in counts.items()))

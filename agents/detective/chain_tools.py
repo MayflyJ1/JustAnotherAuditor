@@ -2,6 +2,7 @@
 # 2회: 1회차는 모든 부품을 시드로, 2회차는 1회차 체인 가설 중 PoC 가 성공해 새로 부품이 된 것을 시드로. 새 부품이 없으면 2회차 생략
 # 시드는 위치로 detective 조사 영역에 나눈다. 시드가 없는 영역은 단위를 만들지 않고, 어느 영역에도 들지 않는 시드는 저장소 전체 단위 하나에
 # 회차 상태는 detective 큐의 chain 항목 (item_key "<회차>:<area id | all>") 에서 다시 계산한다 (resume 에서도 같은 판정)
+# --resume --chain (조사 없이 체인만): 1회차를 source 출처의 영역으로 시작한다. 이후 회차는 그 영역을 그대로 쓴다
 import re
 
 from agents.detective.area_tools import is_covered, split_lines
@@ -67,6 +68,23 @@ def has_investigation() -> bool:
         "SELECT COUNT(*) FROM queue WHERE name = 'detective' AND item_kind IN ('area', 'repository')"))
 
 
+# 체인이 시드를 나누는 영역: 조사가 돈 영역, 조사 없이 시작한 체인이면 1회차 단위가 가리키는 영역의 출처 전체
+def list_chain_areas() -> list[tuple[int, list[str]]]:
+    areas = list_investigated_areas()
+    if areas:
+        return areas
+    keys = [r[0].split(":")[1] for r in LiteConnector.query(
+        "SELECT item_key FROM queue WHERE name = 'detective' AND item_kind = 'chain'")]
+    ids = [int(k) for k in keys if k != "all"]
+    source = LiteConnector.scalar("SELECT source FROM area WHERE id = ?", (ids[0],)) if ids else None
+    return select_source_areas(source) if source else []
+
+
+def select_source_areas(source: str) -> list[tuple[int, list[str]]]:
+    return [(r["id"], split_lines(r["paths"])) for r in LiteConnector.query(
+        "SELECT id, paths FROM area WHERE source = ? ORDER BY id", (source,))]
+
+
 # 부품 위치의 영역. 어느 영역에도 들지 않으면 "all"
 def find_part_area(part: dict, areas: list[tuple[int, list[str]]]) -> str:
     path = (part["location"] or "").rpartition(":")[0]
@@ -87,18 +105,19 @@ def select_seeds(chain_pass: int) -> list[dict]:
 
 
 # 정지 상태에서 부른다 (orchestrator). 다음 회차가 있으면 그 단위를 적재하고 단위 수를, 없으면 0
-# detective 조사가 없는 실행 (이전 실행 resume 등) 에서는 체인 단계를 열지 않는다
-def plan_chain_pass() -> int:
-    if not has_investigation():
-        return 0
+# detective 조사도 체인 항목도 없는 실행 (이전 실행 resume 등) 에서는 체인 단계를 열지 않는다
+# source: --resume --chain 의 시작. 조사 없이 1회차를 그 출처의 영역으로 적재한다 (이미 회차가 있으면 이어서)
+def plan_chain_pass(source: str | None = None) -> int:
     done = loaded_passes()
+    if source is None and not has_investigation() and not done:
+        return 0
     chain_pass = max(done, default=0) + 1
     if chain_pass > CHAIN_PASSES:
         return 0
     seeds = select_seeds(chain_pass)
     if not seeds:
         return 0
-    areas = list_investigated_areas()
+    areas = list_chain_areas() if done or source is None else (list_investigated_areas() or select_source_areas(source))
     keys = sorted({find_part_area(p, areas) for p in seeds}, key=lambda k: (k == "all", int(k) if k != "all" else 0))
     with LiteConnector.transaction():
         for k in keys:
