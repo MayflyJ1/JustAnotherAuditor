@@ -21,6 +21,16 @@ from states.threat_model import write_threat_model_md
 KEY_FORMAT = re.compile(r"[a-z][a-z0-9_]{1,39}")
 IMPACT_FORMAT = re.compile(r"C:[NLH]/I:[NLH]/A:[NLH]")
 EVIDENCE_REF = re.compile(r"([^\s,;()`'\"]+):(\d+)")
+EVIDENCE_ITEM = re.compile(r"([^\s,;()`'\"]+):(\d+)\s+\"([^\"]+)\"")   # path:line "인용"
+QUOTE_MIN = 10       # 인용문 최소 길이 (공백 정리 후)
+QUOTE_WINDOW = 2     # 인용문을 찾는 범위: 인용한 줄 앞뒤 줄 수
+# 설계 의도, 운영자 책임, 신뢰 가정을 적은 문장. finish_threat_model 이 대상 전체에서 찾아 검토시킨다
+DESIGN_INTENT = re.compile(r"by design|operator'?s responsibility|responsibility of the operator|not (?:a|considered a) "
+                           r"(?:security|vulnerab)|out of scope|security (?:boundary|model)|threat model"
+                           r"|intended behaviou?r|trusted (?:operator|admin|user)s?\b|deliberately (?:allow|permit|skip|not)",
+                           re.IGNORECASE)
+DESIGN_MAX = 80      # finish_threat_model 이 보여 주는 설계 의도 줄 상한
+ADVISORY_MAX = 40    # 인용되지 않은 advisory 줄 상한
 AV_VALUES = ("N", "A", "L", "P")
 PR_VALUES = ("N", "L", "H")
 DOC_SUFFIXES = (".md", ".rst", ".txt", ".adoc")
@@ -56,9 +66,11 @@ def list_target_files(root: Path) -> list[str]:
 class ThreatAgent:
     NODE = "threat_agent"
     PROMPT = Path(__file__).resolve().parent / "prompts" / "threat_prompt.v1.md"
-    MAX_ITERATIONS = 40
+    MAX_ITERATIONS = 60
     MAX_TOKENS = 16000
     inputs_dir: Path | None = None   # run_dir/threat_inputs. 운영자 문서 사본
+    design_shown = False             # finish_threat_model 이 설계 의도 줄을 보여 줬는지 (대화 1회 기준)
+    finished = False                 # finish_threat_model 이 마무리를 받아들였는지
 
     def __init__(self, *a, **kw) -> None:
         raise RuntimeError("ThreatAgent is a non-instance class")
@@ -82,19 +94,85 @@ class ThreatAgent:
             names.append(name)
         return sorted(names)
 
-    # evidence 의 path:line 이 모두 대상 파일 또는 운영자 문서 사본의 실제 줄이어야 한다. 하나 이상
+    # evidence = path:line "인용" 하나 이상. 경로는 대상 파일 또는 운영자 문서 사본, 인용문은 그 줄 앞뒤 QUOTE_WINDOW 줄 안에 있어야 한다
+    # (줄이 존재하는 것만으로는 주장과 무관한 줄을 막지 못한다. 1차 romm 실행: 코드 인용 23개 중 6개가 무관)
     @classmethod
     def check_evidence(cls, evidence: str) -> None:
-        refs = EVIDENCE_REF.findall(evidence)
-        if not refs:
-            raise ToolError("evidence needs at least one path:line from a file you read")
+        items = EVIDENCE_ITEM.findall(evidence)
+        bare = EVIDENCE_REF.findall(re.sub(r'"[^"]*"', "", evidence))
+        if not items or len(bare) != len(items):
+            raise ToolError('give evidence as path:line "quote", each location followed by a short exact quote of '
+                            'what that line says, e.g. backend/auth.py:42 "if not user.is_admin:"')
         roots = [StaticInitializer.target_path.resolve()] + ([cls.inputs_dir.resolve()] if cls.inputs_dir else [])
-        for path, line in refs:
+        for path, line, quote in items:
             p = next((c for r in roots if (c := (r / path).resolve()).is_relative_to(r) and c.is_file()), None)
             if p is None:
                 raise ToolError(f"evidence {path}:{line}: no such file in the target or the operator documents")
-            if not 1 <= int(line) <= len(load_lines(p)):
+            lines = load_lines(p)
+            n = int(line)
+            if not 1 <= n <= len(lines):
                 raise ToolError(f"evidence {path}:{line}: line out of range")
+            q = " ".join(quote.split())
+            if len(q) < QUOTE_MIN:
+                raise ToolError(f"evidence {path}:{line}: quote is too short; quote the words that support the entry")
+            window = " ".join(" ".join(lines[max(0, n - 1 - QUOTE_WINDOW):n + QUOTE_WINDOW]).split())
+            if q not in window:
+                raise ToolError(f"evidence {path}:{line}: the quote does not appear within {QUOTE_WINDOW} lines of "
+                                "that line; read it again and quote it exactly")
+
+    # 인용된 모든 path:line (네 테이블의 evidence)
+    @staticmethod
+    def cited_refs() -> set[tuple[str, int]]:
+        refs = set()
+        for t in ("attacker", "asset", "boundary", "out_of_scope"):
+            for (e,) in LiteConnector.query(f"SELECT evidence FROM threat_{t}"):
+                refs |= {(p, int(l)) for p, l, _ in EVIDENCE_ITEM.findall(e)}
+        return refs
+
+    # 마무리 검사: 경계 없는 공격자, 가용성 경계 없는 공격자, 인용 안 된 advisory 줄
+    @classmethod
+    def find_gaps(cls) -> list[str]:
+        gaps = []
+        attackers = [r[0] for r in LiteConnector.query("SELECT key FROM threat_attacker ORDER BY key")]
+        covered = {r[0] for r in LiteConnector.query("SELECT DISTINCT attacker_key FROM threat_boundary")}
+        avail = {r[0] for r in LiteConnector.query(
+            "SELECT DISTINCT b.attacker_key FROM threat_boundary b JOIN threat_asset a ON a.key = b.asset_key "
+            "WHERE a.impact NOT LIKE '%A:N'")}
+        gaps += [f"attacker {a} has no boundary" for a in attackers if a not in covered]
+        gaps += [f"attacker {a} has no boundary to an asset with availability impact (A:L or A:H)"
+                 for a in attackers if a not in avail]
+        adv = StaticInitializer.advisories_path
+        if adv is not None and cls.inputs_dir is not None:
+            cited = {l for p, l in cls.cited_refs() if p == adv.name}
+            lines = load_lines(cls.inputs_dir / adv.name)
+            missing = [i for i, text in enumerate(lines, 1) if text.strip() and i not in cited]
+            gaps += [f"{adv.name}:{i} not cited: {lines[i - 1].strip()[:160]}" for i in missing[:ADVISORY_MAX]]
+            if len(missing) > ADVISORY_MAX:
+                gaps.append(f"[{len(missing)} uncited advisory lines, showing first {ADVISORY_MAX}]")
+        return gaps
+
+    # 대상 전체 (코드, tests, docs) 에서 설계 의도 문장. 이미 인용한 줄은 뺀다
+    @classmethod
+    def find_design_statements(cls) -> list[str]:
+        target = StaticInitializer.target_path.resolve()
+        cited = cls.cited_refs()
+        out, total = [], 0
+        for rel in list_target_files(target):
+            p = target / rel
+            try:
+                data = p.read_bytes()
+            except OSError:
+                continue
+            if len(data) > MAX_FILE_BYTES or b"\0" in data[:1024]:
+                continue
+            for i, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
+                if DESIGN_INTENT.search(line) and (rel, i) not in cited:
+                    total += 1
+                    if len(out) < DESIGN_MAX:
+                        out.append(f"{rel}:{i}: {line.strip()[:200]}")
+        if total > len(out):
+            out.append(f"[{total} lines, showing first {DESIGN_MAX}; grep for the rest]")
+        return out
 
     @staticmethod
     def check_key(key: str) -> None:
@@ -127,7 +205,7 @@ class ThreatAgent:
                 descr: Who this attacker is, how input reaches the project, and which accounts or roles the attacker has.
                 av: CVSS 3.1 attack vector of this position: N, A, L or P.
                 pr: CVSS 3.1 privileges required of this position: N, L or H.
-                evidence: path:line locations (target files or operator documents) that support this entry.
+                evidence: One or more locations, each as path:line "quote" with a short exact quote of what that line says, in target files or operator documents, e.g. backend/auth.py:42 "if not user.is_admin:".
             """
             cls.check_key(key)
             cls.check_text(descr=descr)
@@ -145,7 +223,7 @@ class ThreatAgent:
                 key: Short snake_case name, e.g. "host_code_execution", "unpublished_papers".
                 descr: What the asset is and who owns it.
                 impact: The highest CVSS 3.1 impact if this asset is compromised, as "C:x/I:x/A:x" with x in N, L, H.
-                evidence: path:line locations (target files or operator documents) that support this entry.
+                evidence: One or more locations, each as path:line "quote" with a short exact quote of what that line says, in target files or operator documents, e.g. backend/auth.py:42 "if not user.is_admin:".
             """
             cls.check_key(key)
             cls.check_text(descr=descr)
@@ -166,7 +244,7 @@ class ThreatAgent:
                 asset_key: Key of a recorded asset.
                 descr: What must not happen, which mechanism enforces it (with locations), and how the project rated past breaches of it if the advisories show that.
                 access_paths: Every way input from this attacker position can reach the asset that you found: endpoints or route groups, integrations, uploaded or fetched files, background tasks, each with a location. Later stages check each of them, so list the less obvious ones too.
-                evidence: path:line locations (target files or operator documents) that support this entry.
+                evidence: One or more locations, each as path:line "quote" with a short exact quote of what that line says, in target files or operator documents, e.g. backend/auth.py:42 "if not user.is_admin:".
             """
             cls.check_key(key)
             cls.check_text(descr=descr, access_paths=access_paths)
@@ -187,7 +265,7 @@ class ThreatAgent:
                 key: Short snake_case name, e.g. "trusted_admin_actions".
                 pattern: The kind of finding, concretely enough to match a hypothesis against it.
                 quote: The project's own words that say so, quoted exactly.
-                evidence: path:line locations of the quote.
+                evidence: The location of the quote as path:line "quote" (the quote, or its first line, exactly as it appears).
             """
             cls.check_key(key)
             cls.check_text(pattern=pattern, quote=quote)
@@ -196,8 +274,33 @@ class ThreatAgent:
                                   "VALUES (?, ?, ?, ?)", (key, pattern.strip(), quote.strip(), evidence.strip()))
             return f"out-of-scope pattern {key} recorded. Recorded so far: {cls.format_counts()}"
 
+        async def finish_threat_model(gaps_note: str = "") -> str:
+            """Finish the threat model. The first call lists statements of design intent, operator responsibility and trust assumptions found anywhere in the target (code, tests, documentation) and coverage gaps; review them, record what is relevant, then call again. A later call finishes when there are no gaps, or when gaps_note explains each remaining one.
+
+            Args:
+                gaps_note: Only when gaps remain after you reviewed them: why each listed gap is not a missing entry.
+            """
+            if cls.finished:
+                return "The threat model is already finished; do not call more tools."
+            gaps = cls.find_gaps()
+            if not cls.design_shown:
+                cls.design_shown = True
+                design = cls.find_design_statements()
+                return ("Not finished yet. Review these before finishing.\n\n"
+                        "## Statements of design intent, operator responsibility or trust found in the target "
+                        "(read the ones that may bound what counts as a vulnerability, and record out-of-scope "
+                        "patterns, deployment assumptions or boundaries they support)\n"
+                        + ("\n".join(design) or "(none)")
+                        + "\n\n## Coverage gaps\n" + ("\n".join(gaps) or "(none)")
+                        + "\n\nThen call finish_threat_model again.")
+            if gaps and not gaps_note.strip():
+                return ("Not finished: these gaps remain. Record the missing entries, or call again with gaps_note "
+                        "explaining each one.\n" + "\n".join(gaps))
+            cls.finished = True
+            return f"Threat model finished ({cls.format_counts()}). Stop calling tools and write the final report."
+
         tools = READ_TOOLS_ASYNC + [LoggedAsyncTool(f) for f in (record_attacker, record_asset, record_boundary,
-                                                                 record_out_of_scope)]
+                                                                 record_out_of_scope, finish_threat_model)]
         if operator_docs:
             root = cls.inputs_dir.resolve()
 
@@ -253,10 +356,11 @@ class ThreatAgent:
             listing("Files whose path suggests authentication, authorization or sandboxing", security),
         ])
 
-    # 성공 = 공격자 위치, 자산, 경계가 하나 이상. 끝나면 threat_model.md. FATAL_STATUS 는 로그 후 raise
+    # 성공 = 공격자 위치, 자산, 경계가 하나 이상이고 finish_threat_model 이 마무리를 받아들임. 끝나면 threat_model.md. FATAL_STATUS 는 로그 후 raise
     @classmethod
     async def run_async(cls) -> list[UnitResult]:
         unit = UnitThreat("threat:project", UnitKindThreat.PROJECT)
+        cls.design_shown = cls.finished = False
         docs = cls.copy_operator_inputs()
         try:
             r = await LLMClient.run_tools_async(
@@ -272,8 +376,10 @@ class ThreatAgent:
         counts = cls.count_recorded()
         missing = [k for k in ("attacker", "asset", "boundary") if not counts[k]]
         error = "; ".join(x for x in (describe_refusal(r) if r.stop_reason == REFUSAL else "",
-                                      f"nothing recorded for: {', '.join(missing)}" if missing else "") if x)
-        result = UnitResult(unit.key, "failed" if missing else "ok", r.stop_reason, r.iterations, error, r.final.text)
+                                      f"nothing recorded for: {', '.join(missing)}" if missing else "",
+                                      "" if cls.finished else "ended without finish_threat_model") if x)
+        result = UnitResult(unit.key, "failed" if missing or not cls.finished else "ok", r.stop_reason, r.iterations,
+                            error, r.final.text)
         write_threat_model_md(StaticInitializer.run_dir / "threat_model.md")
         LogStore.put(asdict(result), kind="threat_unit")
         return [result]
