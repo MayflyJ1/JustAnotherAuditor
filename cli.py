@@ -19,6 +19,7 @@ from agents.recon.recon_agent import ReconAgent
 from agents.reporter.reporter_agent import ReporterAgent
 from agents.reviewer.reviewer_agent import ReviewerAgent
 from agents.sandbox import SANDBOX_CONCURRENCY, Sandbox
+from agents.threat.threat_agent import ThreatAgent
 from states.db.db_build import build_db
 from states.db.db import LiteConnector
 from states.llm.client import REFUSAL, LLMClient, LLMConfigError, ProviderError
@@ -129,13 +130,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--reuse-codeql", action="store_true",
                     help="codeql 실행 없이 <out-dir> 의 가장 최근 산출물로 db 구축")
     ap.add_argument("--skip-recon", action="store_true",
-                    help="LLM 재검수(recon) 와 통제 감사(audit) 생략. codeql, db 구축까지만")
+                    help="위협 모델(threat), LLM 재검수(recon), 통제 감사(audit) 생략. codeql, db 구축까지만")
     ap.add_argument("--exec-network-none", action="store_true",
                     help="PoC 실행 (docker run) 단계의 네트워크 차단. build 단계는 허용")
     ap.add_argument("--docker-concurrency", type=positive_int, default=None, metavar="N",
                     help=f"PoC 실행 (docker build + run) 동시 개수 (기본: {SANDBOX_CONCURRENCY})")
     ap.add_argument("--security-policy", action="append", default=[], type=Path, metavar="PATH",
                     help="보안 정책 문서 (md, txt, html 원문). 반복 지정. 없으면 대상 루트, docs/, .github/ 의 SECURITY* 탐색")
+    ap.add_argument("--advisories", type=Path, default=None, metavar="PATH",
+                    help="대상 프로젝트의 공개 security advisory 목록 파일 (운영자가 받아 둔 것, 형식 자유). Threat 단계 입력")
     ap.add_argument("--skip-lv2", action="store_true",
                     help="Lv2 에이전트 실행 생략. identifier 큐 적재까지만")
     ap.add_argument("--skip-report", action="store_true",
@@ -175,7 +178,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 # ---- 출력. 상태 줄과 오류는 stderr, 머리 부분, 단계 결과 줄, 최종 요약은 stdout ----
-PHASES = 5
+PHASES = 6
 
 
 def phase_prefix(n: int, total: int, name: str) -> str:
@@ -206,6 +209,8 @@ def print_header(mode: str = "") -> None:
     Console.line(f"AutoCVE  {StaticInitializer.target_path.name}")
     Console.line(f"  run     {show_path(StaticInitializer.run_dir)}" + (f" ({mode})" if mode else ""))
     Console.line(f"  policy  {describe_policy()}")
+    if StaticInitializer.advisories_path is not None:
+        Console.line(f"  advisories {StaticInitializer.advisories_path.name}")
     # --verbose: 지금까지의 절대 경로 줄
     Console.detail(f"target: {StaticInitializer.target_path}")
     Console.detail(f"db:     {StaticInitializer.db_path}")
@@ -226,6 +231,10 @@ def hypothesis_counts() -> dict[str, int]:
 
 
 # 상태 줄 형식 목록 (자세한 것부터. console.fit_status)
+def render_threat() -> list[str]:
+    return [ThreatAgent.format_counts()]
+
+
 def render_recon() -> list[str]:
     return [f"units {ReconAgent.units_done}/{ReconAgent.units_total}"]
 
@@ -354,7 +363,8 @@ REPORT_ONLY_CONFLICTS = (("db", "--db"), ("out_dir", "--out-dir"), ("reuse_codeq
 # --resume: 지도, recon, audit, 큐 적재에만 쓰이는 옵션 (조용히 무시하면 적용됐다고 착각할 수 있다)
 RESUME_CONFLICTS = (("db", "--db"), ("out_dir", "--out-dir"), ("reuse_codeql", "--reuse-codeql"), ("exclude", "--exclude"),
                     ("skip_recon", "--skip-recon"), ("skip_lv2", "--skip-lv2"),
-                    ("extensive_defense_check", "--extensive-defense-check"), ("report_only", "--report-only"))
+                    ("extensive_defense_check", "--extensive-defense-check"), ("report_only", "--report-only"),
+                    ("advisories", "--advisories"))
 
 
 # --report-only: 함께 줄 수 없는 옵션은 오류 (조용히 무시하면 다른 db 를 쓴다고 착각할 수 있다)
@@ -422,6 +432,7 @@ def main_run(args: argparse.Namespace) -> int:
     StaticInitializer.docker_concurrency = args.docker_concurrency
     StaticInitializer.models_path = args.models
     StaticInitializer.security_policy_paths = tuple(args.security_policy)
+    StaticInitializer.advisories_path = args.advisories
     StaticInitializer.report_lang = args.report_lang
     started = time.monotonic()
     attempts: list = []          # 모든 대화 시도 결과 (최종 요약의 실패 수)
@@ -440,6 +451,7 @@ def main_run(args: argparse.Namespace) -> int:
         # 사전 키 누락 검사
         # 키 누락은 codeql 오래걸리니까 그 전에 실패시키기
         if not args.skip_recon and not resume:
+            LLMClient.get_profile(ThreatAgent.NODE).read_api_key()
             LLMClient.get_profile(ReconAgent.NODE).read_api_key()
             LLMClient.get_profile(AuditorAgent.NODE).read_api_key()
         if args.reaudit:
@@ -452,7 +464,7 @@ def main_run(args: argparse.Namespace) -> int:
             if not Sandbox.is_docker_running():
                 raise InitializeFailedError("docker daemon not running")
 
-        # [1/5] map: codeql (동기라 시작 줄만), db 구축. db 통계는 --verbose
+        # [1/6] map: codeql (동기라 시작 줄만), db 구축. db 통계는 --verbose
         prefix, t = phase_prefix(1, PHASES, "map"), time.monotonic()
         if not resume and not args.reuse_codeql:
             Console.status(prefix + "codeql running...")
@@ -472,8 +484,20 @@ def main_run(args: argparse.Namespace) -> int:
                    f"entrypoints, {format_count(count_rows('sinkable'))} sinks, "
                    f"{format_count(count_rows('taint_paths'))} taint paths", t)
 
-        # [2/5] recon. 단위 실패는 종료 코드에 반영하지 않는다 (recon_unit 로그에 기록)
-        prefix, t = phase_prefix(2, PHASES, "recon"), time.monotonic()
+        # [2/6] threat: 위협 모델. 실패해도 계속 (위협 모델 없이 지금처럼). 결과 줄에 기록 수
+        prefix, t = phase_prefix(2, PHASES, "threat"), time.monotonic()
+        if args.skip_recon or resume:
+            Console.line(prefix + ("skipped (resume)" if resume else "skipped"))
+        else:
+            stage = "threat"
+            results = asyncio.run(run_with_status(ThreatAgent.run_async(), render_threat, prefix, t))
+            attempts += results
+            detail_units("threat", results)
+            failed = [r for r in results if r.status != "ok"]
+            phase_done(prefix, ("failed: " + failed[0].error + ", " if failed else "") + ThreatAgent.format_counts(), t)
+
+        # [3/6] recon. 단위 실패는 종료 코드에 반영하지 않는다 (recon_unit 로그에 기록)
+        prefix, t = phase_prefix(3, PHASES, "recon"), time.monotonic()
         if args.skip_recon or resume:
             Console.line(prefix + ("skipped (resume)" if resume else "skipped"))
         else:
@@ -489,8 +513,8 @@ def main_run(args: argparse.Namespace) -> int:
                        + f", +{count_rows('entrypoints', "WHERE source = 'llm'")} entrypoints, "
                        f"+{count_rows('taint_paths', "WHERE source = 'llm'")} taint paths", t)
 
-        # [3/5] audit: recon 다음, 라우트 핸들러별 통제 사실. --skip-recon 이면 함께 건너뛴다
-        prefix, t = phase_prefix(3, PHASES, "audit"), time.monotonic()
+        # [4/6] audit: recon 다음, 라우트 핸들러별 통제 사실. --skip-recon 이면 함께 건너뛴다
+        prefix, t = phase_prefix(4, PHASES, "audit"), time.monotonic()
         if args.skip_recon or (resume and not args.reaudit):
             Console.line(prefix + ("skipped (resume)" if resume else "skipped"))
         else:
@@ -505,7 +529,7 @@ def main_run(args: argparse.Namespace) -> int:
             phase_done(prefix, f"{len(results)} units" + (f" ({len(failed)} failed)" if failed else "")
                        + f", {count_rows('control')}/{total} handlers recorded", t)
 
-        # [4/5] hacking: identifier 큐 적재 후 세 에이전트 동시 실행. resume 이면 큐는 그대로, 중단 때 running 이던 항목만 pending 으로
+        # [5/6] hacking: identifier 큐 적재 후 세 에이전트 동시 실행. resume 이면 큐는 그대로, 중단 때 running 이던 항목만 pending 으로
         if resume:
             added = QueueManager.load_new_controls() if args.reaudit else 0
             Console.detail(f"resume: recovered {QueueManager.recover()} running queue items, "
@@ -514,10 +538,10 @@ def main_run(args: argparse.Namespace) -> int:
         else:
             counts = QueueManager.load_identifier(extensive=args.extensive_defense_check)
             Console.detail("identifier queue: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
-        prefix, t = phase_prefix(4, PHASES, "hacking"), time.monotonic()
+        prefix, t = phase_prefix(5, PHASES, "hacking"), time.monotonic()
         if args.skip_lv2:
             Console.line(prefix + "skipped")
-            Console.line(phase_prefix(5, PHASES, "report") + "skipped")
+            Console.line(phase_prefix(6, PHASES, "report") + "skipped")
         else:
             stage = "lv2"
             results = asyncio.run(run_with_status(AgentOrchestrator.run_async(), render_hacking, prefix, t))
@@ -532,8 +556,8 @@ def main_run(args: argparse.Namespace) -> int:
             phase_done(prefix, f"hypotheses {sum(status.values())} (confirmed {status.get('success', 0)}, "
                        f"abandoned {status.get('abandoned', 0)})", t)
 
-            # [5/5] report: Reporter (Lv2 루프 밖. db 는 run_dir/map.sqlite 그대로)
-            prefix = phase_prefix(5, PHASES, "report")
+            # [6/6] report: Reporter (Lv2 루프 밖. db 는 run_dir/map.sqlite 그대로)
+            prefix = phase_prefix(6, PHASES, "report")
             if args.skip_report:
                 Console.line(prefix + "skipped")
             else:
@@ -546,7 +570,7 @@ def main_run(args: argparse.Namespace) -> int:
         return 1
     # FATAL_STATUS (401, 402). recon 은 큐가 없어 처음부터 다시. Lv2 큐 항목은 pending / running 으로 남아 --resume 으로 이어간다
     except ProviderError as e:
-        if stage in ("recon", "audit"):
+        if stage in ("threat", "recon", "audit"):
             Console.error(f"{type(e).__name__}: {e}. {stage} stopped; rerun from the start")
         elif stage == "reporter":
             Console.error(f"{type(e).__name__}: {e}. reporter stopped; rerun with --report-only "

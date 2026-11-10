@@ -12,9 +12,9 @@ from agents.dockerfile_parser import derive_base_dockerfile, normalize_dockerfil
 from agents.sandbox import Sandbox
 from states.logstore import LogStore
 
-MAX_BASES = 5                  # 대상당 상한 (failed 제외). 넘으면 등록하지 않는다
-TAG_REPO = "autocve-base"      # 태그: autocve-base:<target>-<commit12>-<sha8>
-MAX_SHOWN_CHARS = 4_000        # Hacker, Reviewer 입력에 넣는 base Dockerfile 하나의 상한
+MAX_BASES = 5
+TAG_REPO = "autocve-base"
+MAX_SHOWN_CHARS = 4_000 # Hacker, Reviewer 입력에 넣는 base Dockerfile 하나 상한
 _PATH_UNSAFE = re.compile(r"[^a-z0-9_.-]+")
 
 
@@ -29,19 +29,18 @@ class BaseImageEntry:
     from_image: str            # base 의 첫 FROM
     seconds: Optional[float] = None
 
-# Base image들 관리
+# Base image들 관리자
 class BaseImageManager:
-    root: Optional[Path] = None                    # run_dir/base. None 이면 기능 꺼짐 (git 이 아닌 대상, 초기화 전)
+    root: Optional[Path] = None                    # run_dir/base. None 이면 기능 꺼짐
     target: Optional[Path] = None                  # docker build 의 target 컨텍스트
     tag_prefix: str = ""                           # <target>-<commit12>
     entries: dict[str, BaseImageEntry] = {}             # sha -> entry. 등록 순서 유지
-    tasks: set[asyncio.Task] = set()
-    lock: Optional[asyncio.Lock] = None            # 등록 판단과 상태 변경 (이벤트 루프 안에서 만든다)
+    tasks: set[asyncio.Task] = set()               # 진행 중인 빌드 저장
+    lock: Optional[asyncio.Lock] = None            # 등록 판단과 상태 변경
 
     def __init__(self, *a, **kw) -> None:
         raise RuntimeError("BaseImageManager is a non-instance class")
 
-    # git 이 아니면 commit 을 정할 수 없어 끈다 (다른 내용의 대상이 같은 태그를 쓰지 않게)
     @classmethod
     def init(cls, run_dir: Path, target: Path) -> None:
         cls.reset()
@@ -106,13 +105,14 @@ class BaseImageManager:
         cls._start(entry)
         return entry
 
+    # build를 백그라운드로 띄움
     @classmethod
     def _start(cls, entry: BaseImageEntry) -> None:
         task = asyncio.create_task(cls._build(entry))
         cls.tasks.add(task)
         task.add_done_callback(cls.tasks.discard)
 
-    # Sandbox semaphore 한 칸. 실패는 기록만 하고 같은 sha 는 다시 빌드하지 않는다. 취소 (실행 끝) 면 pending 으로 되돌려 resume 이 다시 빌드
+    # entry 하나를 docker build
     @classmethod
     async def _build(cls, entry: BaseImageEntry) -> None:
         cls.lock = cls.lock or asyncio.Lock()
@@ -133,7 +133,7 @@ class BaseImageManager:
         LogStore.put({"tag": entry.tag, "status": entry.status, "seconds": step.seconds, "source": entry.source},
                      kind="base_image")
 
-    # 실행 시작 (resume 포함): 끝나지 않은 빌드와, ready 인데 이미지가 없는 것 (docker 에서 지워짐) 을 다시 빌드
+    # 실행 시작 (resume 포함)
     @classmethod
     async def resume_builds(cls) -> None:
         if cls.root is None:
@@ -151,7 +151,7 @@ class BaseImageManager:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    # 실행 끝: PoC build 를 첫 FROM 이 base 인지로 나눈 횟수, 중앙값 초 (base 빌드 자체는 뺀다). run_dir/base/usage.json
+    # 실행 끝날 때 기록: PoC build 를 첫 FROM 이 base 인지로 나눈 횟수, 중앙값 초. run_dir/base/usage.json
     @classmethod
     def write_usage(cls) -> Optional[dict]:
         if cls.root is None or LogStore.root is None:

@@ -23,6 +23,7 @@ from states.logstore import LogStore
 from states.poc_paths import decode_poc_dir
 from states.queue import QueueManager
 from states.security_policy import format_policy_section
+from states.threat_model import format_hypothesis_threat, format_threat_section
 from states.static_init import StaticInitializer
 
 FALLBACK_ROOT_CAUSE = "(not grouped: grouping conversation failed)"
@@ -279,7 +280,7 @@ class ReporterAgent:
     def read_write_prompt(cls) -> str:
         return cls.WRITE_PROMPT.read_text(encoding="utf-8")
 
-    # 쓰기 단위 입력: 대상, 언어, root cause, 구성 success (경로 노드 포함), merged, 보안 정책 전문
+    # 쓰기 단위 입력: 대상, 언어, root cause, 구성 success (경로 노드 포함), merged, 보안 정책 전문, 위협 모델 (있을 때)
     @classmethod
     def summarize_report(cls, group_id: int) -> str:
         table = ReconAgent._format_table
@@ -293,6 +294,9 @@ class ReporterAgent:
             table("Successes in this group (confirmed by the reviewer)", _SUCCESS_ROWS, (group_id,)),
         ]
         for r in LiteConnector.query(_SUCCESS_ROWS, (group_id,)):
+            claim = format_hypothesis_threat(r["hypothesis_id"], f"Attacker position and asset of success {r['id']}")
+            if claim:
+                parts.append(claim)
             if r["control_id"] is not None:
                 parts.append(table(f"Control record of success {r['id']} (the handler's access controls, recorded "
                                    "before testing)", CONTROLS_SQL.format(extra="c.checks, c.note", where="c.id = ?"),
@@ -305,6 +309,8 @@ class ReporterAgent:
         parts.append(table("Merged drafts in this group (not executed: possible additional paths)", _MERGED_ROWS,
                            (group_id,)))
         parts.append(format_policy_section(target))
+        if section := format_threat_section():
+            parts.append(section)
         return "\n\n".join(parts)
 
     # 코드 머리말: DB 의 사실 정보. 대표 값은 CVSS 가 가장 높은 success

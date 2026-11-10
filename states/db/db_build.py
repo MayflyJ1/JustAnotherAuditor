@@ -129,6 +129,33 @@ CREATE TABLE control(
     note TEXT,
     source TEXT NOT NULL
 );
+-- Threat 단계가 기록한 프로젝트 위협 모델. evidence 는 문서, 코드의 path:line. key 는 가설과 리포트가 가리키는 이름
+CREATE TABLE threat_attacker(
+    key TEXT PRIMARY KEY,
+    descr TEXT NOT NULL,
+    av TEXT NOT NULL CHECK (av IN ('N', 'A', 'L', 'P')),
+    pr TEXT NOT NULL CHECK (pr IN ('N', 'L', 'H')),
+    evidence TEXT NOT NULL
+);
+CREATE TABLE threat_asset(
+    key TEXT PRIMARY KEY,
+    descr TEXT NOT NULL,
+    impact TEXT NOT NULL,       -- 이 자산을 잃었을 때의 상한 "C:x/I:x/A:x"
+    evidence TEXT NOT NULL
+);
+CREATE TABLE threat_boundary(
+    key TEXT PRIMARY KEY,
+    attacker_key TEXT NOT NULL REFERENCES threat_attacker(key),
+    asset_key TEXT NOT NULL REFERENCES threat_asset(key),
+    descr TEXT NOT NULL,
+    evidence TEXT NOT NULL
+);
+CREATE TABLE threat_out_of_scope(
+    key TEXT PRIMARY KEY,
+    pattern TEXT NOT NULL,
+    quote TEXT NOT NULL,        -- 정책, 문서의 근거 문구
+    evidence TEXT NOT NULL
+);
 -- Lv2
 -- root_id: 가설 계보의 첫 hypothesis id. 최초 가설은 TblHypothesis.create() 가 INSERT 와 같은 SAVEPOINT 안에서 자기 id 로 채운다
 CREATE TABLE hypothesis(
@@ -143,6 +170,9 @@ CREATE TABLE hypothesis(
     status TEXT NOT NULL CHECK (status IN ('open', 'success', 'abandoned', 'superseded')),
     control_id INTEGER REFERENCES control(id),   -- taint_path_id 와 control_id 중 정확히 하나
     missing_check TEXT,         -- control 가설의 빠진 검사 종류 (중복 확인 키). 값 범위는 등록 툴이 검사
+    attacker_key TEXT,          -- 위협 모델의 공격자 위치, 자산. 위협 모델이 없는 실행이면 NULL
+    asset_key TEXT,
+    scope_check TEXT,           -- 범위 밖 패턴에 해당하지 않는 이유
     CHECK ((taint_path_id IS NULL) != (control_id IS NULL)),
     CHECK ((control_id IS NULL) = (missing_check IS NULL))
 );
@@ -250,6 +280,21 @@ def create_tables() -> None:
     for name in names:
         LiteConnector.execute(f'DROP TABLE "{name}"')
     LiteConnector.executescript(SCHEMA)
+
+
+# 위협 모델 이전 스키마의 db (--resume, --report-only) 에 위협 모델 테이블과 hypothesis 열을 더한다. 있으면 그대로
+THREAT_TABLES = ("threat_attacker", "threat_asset", "threat_boundary", "threat_out_of_scope")
+HYPOTHESIS_THREAT_COLUMNS = ("attacker_key", "asset_key", "scope_check")
+
+
+def ensure_threat_schema() -> None:
+    for name in THREAT_TABLES:
+        if not LiteConnector.scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name = ?", (name,)):
+            LiteConnector.executescript(re.search(rf"CREATE TABLE {name}\(.*?\n\);", SCHEMA, re.S)[0])
+    have = {r["name"] for r in LiteConnector.query("SELECT name FROM pragma_table_info('hypothesis')")}
+    for col in HYPOTHESIS_THREAT_COLUMNS:
+        if col not in have:
+            LiteConnector.execute(f"ALTER TABLE hypothesis ADD COLUMN {col} TEXT")
 
 
 def _read_csv(path: Path) -> list[dict]:

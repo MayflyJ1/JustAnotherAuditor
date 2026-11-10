@@ -28,6 +28,7 @@ from states.poc_paths import format_poc_dir, get_exec_actor_dir, get_exec_dir, g
 from states.security_policy import format_policy_section
 from states.queue import QueueManager
 from states.static_init import StaticInitializer
+from states.threat_model import format_hypothesis_threat, format_threat_section
 
 REJECT_CAUSES = ("review_poc", "review_hypothesis")
 CWE_FORMAT = re.compile(r"CWE-[0-9]+")   # 형식만 검사 (목록 대조 없음)
@@ -164,7 +165,7 @@ class ReviewerAgent:
     def attempt_dir(cls, unit: UnitReviewer) -> Path:
         return get_poc_dir(unit.hypothesis_id, unit.attempt)
 
-    # 단위 입력: 제출된 디렉터리의 파일 목록, README 전문 (20KB 상한), 보안 정책 문서
+    # 단위 입력: 제출된 디렉터리의 파일 목록, README 전문 (20KB 상한), 보안 정책 문서, 위협 모델과 가설의 공격자, 자산 주장 (있을 때)
     @classmethod
     def summarize(cls, unit: UnitReviewer) -> str:
         d = cls.attempt_dir(unit)
@@ -183,6 +184,10 @@ class ReviewerAgent:
             "## README.md (written by the proof-of-concept author; claims, not evidence)\n"
             + (_clip(readme.read_text(encoding="utf-8", errors="replace")) if readme.is_file() else "(missing)"),
             format_policy_section(StaticInitializer.target_path),
+            *([t] if (t := format_threat_section()) else []),
+            *([c] if (c := format_hypothesis_threat(
+                unit.hypothesis_id, "Attacker position and asset claimed by the hypothesis stage (claims, not evidence)"))
+              else []),
             *([notes] if (notes := cls._format_earlier_attempts(unit)) else []),
         ])
 

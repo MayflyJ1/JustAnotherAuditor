@@ -2,6 +2,7 @@ profiles:
   cheap:  {sdk: anthropic, model: deepseek-v4-pro, api_key_env: DEEPSEEK_API_KEY, base_url: https://api.deepseek.com/anthropic}
   strong: {sdk: anthropic, model: claude-opus-4-8, api_key_env: ANTHROPIC_API_KEY, params: {thinking: {type: adaptive}, output_config: {effort: high}, cache_control: {type: ephemeral}}}
 routing:
+  threat_agent: strong
   recon_agent: cheap
   auditor_agent: strong
   identifier: cheap

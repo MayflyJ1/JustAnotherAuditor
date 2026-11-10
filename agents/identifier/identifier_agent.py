@@ -29,6 +29,7 @@ from states.llm.client import (FATAL_STATUS, PERMANENT_STATUS, REFUSAL, LLMClien
 from states.logstore import LogStore
 from states.queue import QueueManager
 from states.static_init import StaticInitializer
+from states.threat_model import find_asset, find_attacker, format_threat_section, has_threat_model
 
 CERTAINTY = ("high", "medium", "low")
 # control 가설의 빠진 검사 종류. (control_id, 이 값) 이 중복 확인 키
@@ -183,7 +184,8 @@ class IdentifierAgent:
         return "\n\n".join([
             head,
             table("Hypothesis under recheck", f"""
-                SELECT h.id, h.root_id, h.origin, h.descr, h.certainty, h.cvss, h.taint_path_id, {ROUTE_SQL},
+                SELECT h.id, h.root_id, h.origin, h.descr, h.certainty, h.cvss, h.attacker_key, h.asset_key,
+                       h.scope_check, h.taint_path_id, {ROUTE_SQL},
                        h.control_id, h.missing_check,
                        (SELECT group_concat(e2.route, '; ') FROM entrypoints e2
                         WHERE e2.function_id = ce.function_id AND e2.kind LIKE 'http_route:%') AS control_routes,
@@ -196,6 +198,12 @@ class IdentifierAgent:
                 FROM failure f JOIN hypothesis h ON h.id = f.hypothesis_id
                 WHERE h.root_id = (SELECT root_id FROM hypothesis WHERE id = ?) ORDER BY f.id""", (hid,)),
         ])
+
+    # 단위 입력 = 지도 요약 + 위협 모델 절 (있을 때)
+    @classmethod
+    def format_input(cls, unit: UnitIdentifier) -> str:
+        section = format_threat_section()
+        return f"{cls.summarize(unit)}\n\n{section}" if section else cls.summarize(unit)
 
     # 같은 sink 위치 (파일, 줄) 를 겨누는 open / success 가설. sinkable 행이 달라도 위치가 같으면 같은 sink
     # exclude_root: recheck 에서 자기 계보 제외. 반환: ("path:line", 충돌 목록). sink 가 없는 경로면 ("", [])
@@ -240,6 +248,18 @@ class IdentifierAgent:
             if not descr.strip():
                 raise ToolError("descr is empty")
 
+        # 위협 모델이 있으면 attacker_key, asset_key 가 기록된 key 여야 하고 scope_check 가 비면 안 된다. 없으면 NULL 로 저장
+        def check_threat(attacker_key: str, asset_key: str, scope_check: str) -> tuple[str | None, str | None, str | None]:
+            if not has_threat_model():
+                return None, None, None
+            if find_attacker(attacker_key) is None:
+                raise ToolError(f"unknown attacker_key {attacker_key!r}; use a key from the threat model's attacker positions")
+            if find_asset(asset_key) is None:
+                raise ToolError(f"unknown asset_key {asset_key!r}; use a key from the threat model's assets")
+            if not scope_check.strip():
+                raise ToolError("scope_check is empty")
+            return attacker_key, asset_key, scope_check.strip()
+
         # recheck 이면 (계보 root, 재검토 대상), 아니면 (None, None)
         def find_lineage() -> tuple[int | None, TblHypothesis | None]:
             if target is None:
@@ -254,7 +274,7 @@ class IdentifierAgent:
         def register(key: tuple, what: str, sink: str, conflicts: list[dict], root: int | None,
                      old: TblHypothesis | None, rhash: str, taint_path_id: int | None, control_id: int | None,
                      missing_check: str | None, descr: str, certainty: str, cvss: float, distinct_from: list[int],
-                     distinct_reason: str) -> str:
+                     distinct_reason: str, threat: tuple[str | None, str | None, str | None]) -> str:
             if conflicts and not ({c["id"] for c in conflicts} <= set(distinct_from) and distinct_reason.strip()):
                 attempt = TblQueue.select(unit.queue_id).attempts + 1
                 row = TblMergedHypothesis.create(unit.key, attempt, taint_path_id, sink, descr, certainty, cvss,
@@ -269,7 +289,7 @@ class IdentifierAgent:
                     "distinct_reason explaining the difference.")
             with LiteConnector.transaction():
                 h = TblHypothesis.create(root, rhash, taint_path_id, origin, descr, certainty, cvss, "open",
-                                         control_id, missing_check)
+                                         control_id, missing_check, *threat)
                 if root is None:
                     TblHypothesisCounter(h.id, 0, 0).insert()
                 else:
@@ -280,8 +300,9 @@ class IdentifierAgent:
                     TblMergedHypothesis.mark_distinct(refused.pop(key, []), h.id)
             return f"hypothesis id={h.id} root_id={h.root_id}"
 
-        async def add_hypothesis(taint_path_id: int, descr: str, certainty: str, cvss: float,
-                                 distinct_from: list[int] = [], distinct_reason: str = "") -> str:
+        async def add_hypothesis(taint_path_id: int, descr: str, certainty: str, cvss: float, attacker_key: str = "",
+                                 asset_key: str = "", scope_check: str = "", distinct_from: list[int] = [],
+                                 distinct_reason: str = "") -> str:
             """Register a vulnerability hypothesis: a taint path along which attacker input is predicted to get past every defense and break confidentiality, integrity or availability. It is sent on to build a proof of concept. If open or successful hypotheses already target the same sink, the call is refused and lists them.
 
             Args:
@@ -289,6 +310,9 @@ class IdentifierAgent:
                 descr: The hypothesis: which input, which sink, why the defenses on the way do not stop it, and the impact.
                 certainty: "high", "medium" or "low".
                 cvss: Predicted CVSS 3.1 base score, 0.0 to 10.0.
+                attacker_key: Required when the user message has a threat model: key of the attacker position that sends the input.
+                asset_key: Required when the user message has a threat model: key of the asset the attack reaches.
+                scope_check: Required when the user message has a threat model: why this is not one of its out-of-scope patterns.
                 distinct_from: Only after a refusal: ids of every listed hypothesis that yours differs from in root cause.
                 distinct_reason: Only with distinct_from: how your root cause differs from each of them.
             """
@@ -297,13 +321,15 @@ class IdentifierAgent:
             except ValueError:
                 raise ToolError(f"unknown taint_path id {taint_path_id}") from None
             check_common(descr, certainty, cvss)
+            threat = check_threat(attacker_key, asset_key, scope_check)
             root, old = find_lineage()
             # 등록 시점 중복 확인: 같은 sink 위치의 open / success 가설 (recheck 는 자기 계보 제외)
             sink, conflicts = cls.find_sink_conflicts(tp.sinkable_id, root)
             return register(("tp", tp.id), "sink", sink, conflicts, root, old, tp.route_hash, tp.id, None, None,
-                            descr, certainty, cvss, distinct_from, distinct_reason)
+                            descr, certainty, cvss, distinct_from, distinct_reason, threat)
 
         async def add_control_hypothesis(control_id: int, missing_check: str, descr: str, certainty: str, cvss: float,
+                                         attacker_key: str = "", asset_key: str = "", scope_check: str = "",
                                          distinct_from: list[int] = [], distinct_reason: str = "") -> str:
             """Register an authorization or business-logic hypothesis: a route handler that a request from a less privileged attacker is predicted to reach and act on, because a check is missing or can be bypassed. It is sent on to build a proof of concept. If open or successful hypotheses already claim the same missing check on the same handler, the call is refused and lists them.
 
@@ -313,6 +339,9 @@ class IdentifierAgent:
                 descr: The hypothesis: endpoint, attacker, missing check, impact, preconditions and an example request.
                 certainty: "high", "medium" or "low".
                 cvss: Predicted CVSS 3.1 base score, 0.0 to 10.0.
+                attacker_key: Required when the user message has a threat model: key of the attacker position that sends the input.
+                asset_key: Required when the user message has a threat model: key of the asset the attack reaches.
+                scope_check: Required when the user message has a threat model: why this is not one of its out-of-scope patterns.
                 distinct_from: Only after a refusal: ids of every listed hypothesis that yours differs from in root cause.
                 distinct_reason: Only with distinct_from: how your root cause differs from each of them.
             """
@@ -325,12 +354,13 @@ class IdentifierAgent:
             if missing_check not in MISSING_CHECKS:
                 raise ToolError(f"missing_check must be one of {', '.join(MISSING_CHECKS)}, got {missing_check!r}")
             check_common(descr, certainty, cvss)
+            threat = check_threat(attacker_key, asset_key, scope_check)
             root, old = find_lineage()
             conflicts = cls.find_control_conflicts(control_id, missing_check, root)
             return register(("control", control_id, missing_check), "missing check on this handler",
                             f"{row[0]['route']} ({missing_check})", conflicts, root, old,
                             route_hash([f"control:{row[0]['function_id']}"]), None, control_id, missing_check,
-                            descr, certainty, cvss, distinct_from, distinct_reason)
+                            descr, certainty, cvss, distinct_from, distinct_reason, threat)
 
         if unit.kind == UnitKindIdentifier.CONTROL or (
                 target is not None and TblHypothesis.select(target).control_id is not None):
@@ -364,7 +394,7 @@ class IdentifierAgent:
         try:
             r = await LLMClient.run_tools_async(
                 node=cls.NODE, task_key=unit.key, system=cls.read_system_prompt(),
-                messages=[{"role": "user", "content": cls.summarize(unit)}], tools=cls.build_tools(unit),
+                messages=[{"role": "user", "content": cls.format_input(unit)}], tools=cls.build_tools(unit),
                 max_tokens=cls.MAX_TOKENS, max_iterations=cls.MAX_ITERATIONS)
         except ProviderError as exc:
             result = UnitResult(unit.key, "failed", "provider_error", exc.iterations, str(exc))

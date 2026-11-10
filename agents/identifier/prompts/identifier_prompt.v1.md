@@ -23,10 +23,19 @@ Paths are relative to the repository root. Ids link the tables.
 - `peer_groups(id, label, reason, source)` and `peers(group_id, function_id)`: functions that do the same job.
 - `taint_paths(id, route_hash, entrypoint_id, sinkable_id, source)` and `taint_path_nodes(path_id, seq, file_id, function_id, line, snippet)`: data flows, one node per function. Paths that share a `route_hash` pass through the same functions.
 - `control(id, entrypoint_id, auth_requirement, resource, operation, checks, ownership_check, group_key, note, source)`: the access controls of each HTTP route handler, recorded by the audit stage as facts, without judgment. `group_key` is the group of handlers it audited together.
-- `hypothesis(id, root_id, route_hash, taint_path_id, origin, descr, certainty, cvss, status, control_id, missing_check)`: registered hypotheses. A hypothesis points to either a taint path or a control record. `root_id` links a hypothesis to the earlier versions it replaced.
+- `hypothesis(id, root_id, route_hash, taint_path_id, origin, descr, certainty, cvss, status, control_id, missing_check, attacker_key, asset_key, scope_check)`: registered hypotheses. A hypothesis points to either a taint path or a control record. `root_id` links a hypothesis to the earlier versions it replaced.
 - `failure(id, hypothesis_id, route_hash, hyp_descr, failure_cause, fail_descr, attempt, poc_dir, log_ref)`: failed proof-of-concept runs.
 
 The taint paths were built on purpose without stopping at defenses. A path existing in the map says nothing about whether a defense on it holds. Deciding that is your job.
+
+# Threat model
+
+When the user message ends with a "Threat model" section, an earlier stage recorded the project's threat model from its policy, documentation and code: attacker positions (with the CVSS `AV` and `PR` each one has), assets (with the highest C/I/A loss each one allows), the boundaries the project defends between them, and the kinds of findings the project does not treat as vulnerabilities. It is also in the map as `threat_attacker`, `threat_asset`, `threat_boundary` and `threat_out_of_scope`.
+
+- Every hypothesis names the attacker position that sends the input (`attacker_key`) and the asset the attack reaches (`asset_key`). If no recorded position fits the attacker your hypothesis needs, the attack needs someone the project trusts, and it is not a vulnerability; do not register it.
+- Prefer attacks that cross a recorded boundary. An attack on the most valuable assets from the least privileged positions is what matters most; follow such leads further than others.
+- Check the hypothesis against the out-of-scope patterns and write the result in `scope_check`: why none of the patterns applies, or which one it resembles and what differs. The review stage makes the final scope decision, so do not drop a hypothesis only because it resembles a pattern.
+- When there is no "Threat model" section, leave `attacker_key`, `asset_key` and `scope_check` empty.
 
 # Which unit you are in
 
@@ -109,7 +118,7 @@ Certainty:
 - `medium`: most steps are confirmed, but at least one step could not be confirmed from the code, for example dynamic dispatch, a configuration value, or behavior inside an external library.
 - `low`: a defense exists but may be bypassable, or your evidence is partial. Use this rather than not registering.
 
-CVSS: your prediction of the CVSS 3.1 base score, from 0.0 to 10.0. It does not need to be exact. Reflect the preconditions in it, for example the privileges required and the attack complexity.
+CVSS: your prediction of the CVSS 3.1 base score, from 0.0 to 10.0. It does not need to be exact. Reflect the preconditions in it, for example the privileges required and the attack complexity. With a threat model, take `AV` and `PR` from the attacker position and keep C, I and A no higher than the asset's impact; when a boundary notes how the project rated past breaches, stay close to that rating unless your attack reaches more.
 
 # Working method
 
