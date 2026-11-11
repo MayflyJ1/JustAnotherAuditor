@@ -10,7 +10,15 @@ import yaml
 
 from states.misc.error import DetailedError
 
-QUERY_DIR = Path(__file__).resolve().parent
+# 언어별 쿼리 pack: PACK_ROOT/<언어>/qlpack.yml. 디렉터리 이름이 codeql --language 값
+PACK_ROOT = Path(__file__).resolve().parent
+# 언어 자동 판별에 세는 확장자
+LANGUAGE_SUFFIXES = {"python": (".py",),
+                     "javascript": (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")}
+# 판별에서 늘 빼는 디렉터리 이름 (의존성, VCS)
+DETECT_SKIP_DIRS = {".git", "node_modules"}
+# 2위 언어 파일 수가 1위의 이 비율 이상이면 판별하지 않는다 (romm, indico 처럼 프론트엔드가 있는 저장소)
+DETECT_MAX_SECOND_RATIO = 0.1
 TABLE_QUERIES = ["functions", "calls", "entrypoints", "sinkable", "defense"]
 OUTPUTS = [f"{q}.csv" for q in TABLE_QUERIES] + ["taintpaths.sarif"]
 # alert 당 SARIF 에 기록할 경로 상한. 작으면 경로가 잘린다
@@ -18,6 +26,8 @@ DEFAULT_MAX_PATHS = 1000
 STDERR_TAIL = 20
 # --exclude 를 담는 code scanning 설정 파일. database create 가 paths-ignore 로 추출에서 제외
 CODESCANNING_CONFIG = "codescanning-config.yml"
+# 산출물을 만든 언어 한 줄. 없으면 언어 분리 전 산출물이라 python
+LANGUAGE_FILE = "language"
 
 
 class CodeQLError(DetailedError):
@@ -56,9 +66,45 @@ def read_codescanning_exclude(out_dir: Path) -> set[str]:
     return set((yaml.safe_load(cfg.read_text(encoding="utf-8")) or {}).get("paths-ignore", []))
 
 
+# 쿼리 pack 이 있는 언어
+def available_languages() -> list[str]:
+    return sorted(d.name for d in PACK_ROOT.iterdir() if (d / "qlpack.yml").is_file())
+
+
+# 대상의 코드 파일을 언어별로 세어 가장 많은 언어. exclude 디렉터리와 DETECT_SKIP_DIRS 는 뺀다
+# 코드 파일이 없거나 2위가 1위의 DETECT_MAX_SECOND_RATIO 이상이거나 그 언어의 pack 이 없으면 ValueError
+def detect_language(target: Path, exclude: tuple[str, ...] = ()) -> str:
+    skip = [tuple(d.split("/")) for d in normalize_exclude(exclude)]
+    counts = dict.fromkeys(LANGUAGE_SUFFIXES, 0)
+    for f in target.rglob("*"):
+        rel = f.relative_to(target).parts
+        if (not f.is_file() or DETECT_SKIP_DIRS.intersection(rel[:-1])
+                or any(rel[:len(s)] == s for s in skip)):
+            continue
+        for lang, suffixes in LANGUAGE_SUFFIXES.items():
+            if f.suffix in suffixes:
+                counts[lang] += 1
+    ranked = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)
+    summary = ", ".join(f"{lang} {n}" for lang, n in ranked)
+    if ranked[0][1] == 0:
+        raise ValueError("no source files to detect the language from; pass --language")
+    if ranked[1][1] >= ranked[0][1] * DETECT_MAX_SECOND_RATIO:
+        raise ValueError(f"source files of several languages ({summary}); pass --language")
+    if ranked[0][0] not in available_languages():
+        raise ValueError(f"no CodeQL pack for detected language {ranked[0][0]} ({summary})")
+    return ranked[0][0]
+
+
+# out_dir 산출물을 만든 언어
+def read_codeql_language(out_dir: Path) -> str:
+    f = out_dir / LANGUAGE_FILE
+    return f.read_text(encoding="utf-8").strip() if f.is_file() else "python"
+
+
 # exclude: target 기준 상대 디렉터리. 추출 단계에서 빼므로 이후 쿼리 결과에도 나오지 않는다
-def run_codeql(target: Path, out_dir: Path, ram: Optional[int] = None, max_paths: int = DEFAULT_MAX_PATHS,
-               exclude: tuple[str, ...] = ()) -> Path:
+def run_codeql(target: Path, out_dir: Path, language: str, ram: Optional[int] = None,
+               max_paths: int = DEFAULT_MAX_PATHS, exclude: tuple[str, ...] = ()) -> Path:
+    pack = PACK_ROOT / language
     logs = out_dir / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     db = out_dir / "db"
@@ -66,21 +112,23 @@ def run_codeql(target: Path, out_dir: Path, ram: Optional[int] = None, max_paths
     cfg = write_codescanning_config(out_dir, exclude)
     cfg_opt = [f"--codescanning-config={cfg}"] if cfg is not None else []
 
-    _run(["codeql", "pack", "install", str(QUERY_DIR)], logs / "pack_install.log")
-    _run(["codeql", "database", "create", str(db), "--language=python",
+    _run(["codeql", "pack", "install", str(pack)], logs / "pack_install.log")
+    _run(["codeql", "database", "create", str(db), f"--language={language}",
           f"--source-root={target}", "--overwrite", *cfg_opt, *ram_opt], logs / "database_create.log")
 
     for q in TABLE_QUERIES:
         bqrs = out_dir / f"{q}.bqrs"
         _run(["codeql", "query", "run", "-d", str(db), "-o", str(bqrs), *ram_opt,
-              str(QUERY_DIR / f"{q}.ql")], logs / f"{q}.log")
+              str(pack / f"{q}.ql")], logs / f"{q}.log")
         _run(["codeql", "bqrs", "decode", "--format=csv", "-o", str(out_dir / f"{q}.csv"),
               str(bqrs)], logs / f"{q}_decode.log")
 
     sarif = out_dir / "taintpaths.sarif"
-    _run(["codeql", "database", "analyze", str(db), str(QUERY_DIR / "taintpaths.ql"),
+    _run(["codeql", "database", "analyze", str(db), str(pack / "taintpaths.ql"),
           "--format=sarif-latest", f"--output={sarif}", f"--max-paths={max_paths}",
           "--rerun", *ram_opt], logs / "taintpaths.log")
+
+    (out_dir / LANGUAGE_FILE).write_text(language + "\n", encoding="utf-8")
 
     results = json.loads(sarif.read_text(encoding="utf-8"))["runs"][0].get("results", [])
     capped = sum(1 for r in results if len(r.get("codeFlows", [])) >= max_paths)

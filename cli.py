@@ -17,7 +17,7 @@ from agents.detective.detective_agent import DetectiveAgent
 from agents.hacker.hacker_agent import HackerAgent
 from agents.identifier.identifier_agent import IdentifierAgent
 from agents.orchestrator import AgentOrchestrator
-from agents.recon.codeql.run import CodeQLError, DEFAULT_MAX_PATHS, run_codeql
+from agents.recon.codeql.run import CodeQLError, DEFAULT_MAX_PATHS, available_languages, detect_language, run_codeql
 from agents.recon.recon_agent import ReconAgent
 from agents.reporter.reporter_agent import ReporterAgent
 from agents.reviewer.reviewer_agent import ReviewerAgent
@@ -129,6 +129,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help=f"taint alert 당 기록할 경로 상한 (기본: {DEFAULT_MAX_PATHS})")
     ap.add_argument("--exclude", action="append", default=[], metavar="DIR",
                     help="codeql 추출에서 제외할 target 기준 상대 디렉터리. 반복 지정 (예: --exclude test --exclude demo)")
+    ap.add_argument("--language", choices=available_languages(), default=None,
+                    help="codeql 언어 (기본: 대상의 코드 파일 수로 자동 판별)")
     ap.add_argument("--reuse-codeql", action="store_true",
                     help="codeql 실행 없이 <out-dir> 의 가장 최근 산출물로 db 구축")
     ap.add_argument("--skip-recon", action="store_true",
@@ -219,6 +221,8 @@ def print_header(mode: str = "") -> None:
     Console.line(f"AutoCVE  {StaticInitializer.target_path.name}")
     Console.line(f"  run     {show_path(StaticInitializer.run_dir)}" + (f" ({mode})" if mode else ""))
     Console.line(f"  policy  {describe_policy()}")
+    if StaticInitializer.language:
+        Console.line(f"  lang    {StaticInitializer.language}")
     # --verbose: 지금까지의 절대 경로 줄
     Console.detail(f"target: {StaticInitializer.target_path}")
     Console.detail(f"db:     {StaticInitializer.db_path}")
@@ -363,9 +367,11 @@ def print_summary(started: float, attempts: list, hacking: bool, reported: bool)
 
 
 REPORT_ONLY_CONFLICTS = (("db", "--db"), ("out_dir", "--out-dir"), ("reuse_codeql", "--reuse-codeql"),
+                         ("language", "--language"),
                          ("skip_recon", "--skip-recon"), ("skip_lv2", "--skip-lv2"), ("skip_report", "--skip-report"))
 # --resume: 지도, recon, audit, 큐 적재에만 쓰이는 옵션 (조용히 무시하면 적용됐다고 착각할 수 있다)
 RESUME_CONFLICTS = (("db", "--db"), ("out_dir", "--out-dir"), ("reuse_codeql", "--reuse-codeql"), ("exclude", "--exclude"),
+                    ("language", "--language"),
                     ("skip_recon", "--skip-recon"), ("skip_lv2", "--skip-lv2"),
                     ("extensive_defense_check", "--extensive-defense-check"), ("report_only", "--report-only"))
 
@@ -459,6 +465,12 @@ def main_run(args: argparse.Namespace) -> int:
     StaticInitializer.db_path = args.db   # None 이면 init_storage 가 run_dir/map.sqlite 로 정한다
     StaticInitializer.reuse_codeql = args.reuse_codeql
     StaticInitializer.exclude = tuple(args.exclude)
+    if not resume and args.target.is_dir():   # 없는 대상은 init_target 이 오류
+        try:
+            StaticInitializer.language = args.language or detect_language(args.target, StaticInitializer.exclude)
+        except ValueError as e:
+            Console.error(str(e))
+            return 1
     StaticInitializer.exec_network_none = args.exec_network_none
     StaticInitializer.docker_concurrency = args.docker_concurrency
     StaticInitializer.models_path = args.models
@@ -501,7 +513,7 @@ def main_run(args: argparse.Namespace) -> int:
         prefix, t = phase_prefix(1, PHASES, "map"), time.monotonic()
         if not resume and not args.reuse_codeql:
             Console.status(prefix + "codeql running...")
-            run_codeql(StaticInitializer.target_path, StaticInitializer.codeql_currdir,
+            run_codeql(StaticInitializer.target_path, StaticInitializer.codeql_currdir, StaticInitializer.language,
                        ram=args.ram, max_paths=args.max_paths, exclude=StaticInitializer.exclude)
         if not resume:
             Console.status(prefix + "building map...")
