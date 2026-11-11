@@ -4,7 +4,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import yaml
 
@@ -101,10 +101,15 @@ def read_codeql_language(out_dir: Path) -> str:
     return f.read_text(encoding="utf-8").strip() if f.is_file() else "python"
 
 
-# exclude: target 기준 상대 디렉터리. 추출 단계에서 빼므로 이후 쿼리 결과에도 나오지 않는다
 def run_codeql(target: Path, out_dir: Path, language: str, ram: Optional[int] = None,
-               max_paths: int = DEFAULT_MAX_PATHS, exclude: tuple[str, ...] = ()) -> Path:
+               max_paths: int = DEFAULT_MAX_PATHS, exclude: tuple[str, ...] = (),
+               progress: Optional[Callable[[str], None]] = None) -> Path:
     pack = PACK_ROOT / language
+    n_queries = len(TABLE_QUERIES) + 1   # 표 쿼리 + taintpaths
+
+    def step(text: str) -> None:
+        if progress is not None:
+            progress(text)
     logs = out_dir / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     db = out_dir / "db"
@@ -112,17 +117,21 @@ def run_codeql(target: Path, out_dir: Path, language: str, ram: Optional[int] = 
     cfg = write_codescanning_config(out_dir, exclude)
     cfg_opt = [f"--codescanning-config={cfg}"] if cfg is not None else []
 
+    step("installing query pack")
     _run(["codeql", "pack", "install", str(pack)], logs / "pack_install.log")
+    step("creating database")
     _run(["codeql", "database", "create", str(db), f"--language={language}",
           f"--source-root={target}", "--overwrite", *cfg_opt, *ram_opt], logs / "database_create.log")
 
-    for q in TABLE_QUERIES:
+    for i, q in enumerate(TABLE_QUERIES):
+        step(f"queries {i}/{n_queries}")
         bqrs = out_dir / f"{q}.bqrs"
         _run(["codeql", "query", "run", "-d", str(db), "-o", str(bqrs), *ram_opt,
               str(pack / f"{q}.ql")], logs / f"{q}.log")
         _run(["codeql", "bqrs", "decode", "--format=csv", "-o", str(out_dir / f"{q}.csv"),
               str(bqrs)], logs / f"{q}_decode.log")
 
+    step(f"queries {n_queries - 1}/{n_queries}")
     sarif = out_dir / "taintpaths.sarif"
     _run(["codeql", "database", "analyze", str(db), str(pack / "taintpaths.ql"),
           "--format=sarif-latest", f"--output={sarif}", f"--max-paths={max_paths}",

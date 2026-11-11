@@ -509,12 +509,12 @@ def main_run(args: argparse.Namespace) -> int:
             if not Sandbox.is_docker_running():
                 raise InitializeFailedError("docker daemon not running")
 
-        # [1/5] map: codeql (동기라 시작 줄만), db 구축. db 통계는 --verbose
+        # [1/5] map: codeql (단계마다 상태 줄 갱신), db 구축. db 통계는 --verbose
         prefix, t = phase_prefix(1, PHASES, "map"), time.monotonic()
         if not resume and not args.reuse_codeql:
-            Console.status(prefix + "codeql running...")
             run_codeql(StaticInitializer.target_path, StaticInitializer.codeql_currdir, StaticInitializer.language,
-                       ram=args.ram, max_paths=args.max_paths, exclude=StaticInitializer.exclude)
+                       ram=args.ram, max_paths=args.max_paths, exclude=StaticInitializer.exclude,
+                       progress=lambda step: Console.status(f"{prefix}codeql {step}..."))
         if not resume:
             Console.status(prefix + "building map...")
             if Console.verbose:
