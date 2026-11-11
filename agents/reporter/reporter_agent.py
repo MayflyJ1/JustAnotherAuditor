@@ -11,6 +11,7 @@ from pathlib import Path
 from anthropic.lib.tools import ToolError
 
 from agents.auditor.auditor_agent import CONTROLS_SQL
+from agents.prompts import read_prompt
 from agents.recon.recon_agent import ReconAgent
 from agents.tools import READ_TOOLS_ASYNC, LoggedAsyncTool, build_poc_read_tools
 from states.db.db import LiteConnector
@@ -184,7 +185,7 @@ class ReporterAgent:
     # 프롬프트는 호출 시점에 읽는다
     @classmethod
     def read_group_prompt(cls) -> str:
-        return cls.GROUP_PROMPT.read_text(encoding="utf-8")
+        return read_prompt(cls.GROUP_PROMPT)
 
     # 묶기 단위 입력: success 표, 대상 merged 표 (가리키는 success 포함), 재시도면 이미 기록된 묶음과 남은 항목
     @classmethod
@@ -278,7 +279,7 @@ class ReporterAgent:
 
     @classmethod
     def read_write_prompt(cls) -> str:
-        return cls.WRITE_PROMPT.read_text(encoding="utf-8")
+        return read_prompt(cls.WRITE_PROMPT)
 
     # 쓰기 단위 입력: 대상, 언어, root cause, 구성 success (경로 노드 포함), merged, 보안 정책 전문
     @classmethod

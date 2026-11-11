@@ -10,7 +10,8 @@ from typing import Optional
 
 from dotenv import load_dotenv
 
-from agents.recon.codeql.run import OUTPUTS, normalize_exclude, read_codeql_language, read_codescanning_exclude
+from agents.recon.codeql.run import (LANGUAGE_FILE, OUTPUTS, normalize_exclude, read_codeql_language,
+                                     read_codescanning_exclude)
 import agents.sandbox as sdbx
 from agents.base_image import BaseImageManager
 from agents.sandbox import Sandbox
@@ -171,9 +172,11 @@ class StaticInitializer:
             cls.codeql_currdir = runs[-1]
         elif shutil.which("codeql") is None:
             raise InitializeFailedError("codeql not found in PATH")
+        elif cls.language == "javascript" and shutil.which("node") is None:
+            raise InitializeFailedError("node not found in PATH (codeql needs it to extract TypeScript)")
         cls.out_root = root
 
-    # out_root/<UTC>/ 생성. 새 codeql 실행이면 run_dir/codeql 도
+    # out_root/<UTC>/ 생성. 새 codeql 실행이면 run_dir/codeql 도. 언어는 run_dir/language (--resume, --report-only 가 읽음)
     @classmethod
     def init_run_dir(cls) -> None:
         if cls.out_root is None:
@@ -188,6 +191,8 @@ class StaticInitializer:
                 n += 1
                 run = cls.out_root / f"{stamp}_{n}"
         cls.run_dir = run
+        if cls.language is not None:
+            (run / LANGUAGE_FILE).write_text(cls.language + "\n", encoding="utf-8")
         if not cls.reuse_codeql:
             cls.codeql_currdir = run / "codeql"
             cls.codeql_currdir.mkdir()
@@ -203,6 +208,7 @@ class StaticInitializer:
         cls.init_target()
         cls.init_policy()
         cls.run_dir = run
+        cls.language = read_codeql_language(run)   # 언어 파일이 없는 이전 실행은 python
         cls.poc_currdir = run / "poc"
         cls.db_path = run / "map.sqlite"
         cls.init_side_logstore(run, "logs_report")
@@ -221,6 +227,7 @@ class StaticInitializer:
         cls.init_policy()
         cls.init_skills()
         cls.run_dir = run
+        cls.language = read_codeql_language(run)   # 언어 파일이 없는 이전 실행은 python
         cls.poc_currdir = run / "poc"
         cls.db_path = run / "map.sqlite"
         cls.init_side_logstore(run, "logs_resume")

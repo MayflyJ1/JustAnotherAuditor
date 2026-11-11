@@ -15,8 +15,10 @@ from agents.auditor.auditor_agent import CONTROLS_SQL
 from agents.base_image import BaseImageManager
 from agents.detective.chain_tools import select_parts
 from agents.identifier.identifier_agent import CERTAINTY, ROUTE_SQL
+from agents.prompts import read_prompt
 from agents.recon.recon_agent import ReconAgent
 from agents.sandbox import Sandbox
+from agents.skills import build_skill_read_tools, format_skill_catalog
 from agents.tools import READ_TOOLS_ASYNC, LoggedAsyncTool, build_poc_read_tools
 from states.db.db import LiteConnector
 from states.db.tbl_hypothesis import TblHypothesis
@@ -180,10 +182,12 @@ class HackerAgent:
         hid = int(row.item_key)
         return UnitHacker(f"hacker:{hid}:{attempt}", UnitKindHacker.HYPOTHESIS, row.id, hid, attempt)
 
-    # 프롬프트는 호출 시점에 읽는다
+    # 프롬프트는 호출 시점에 읽는다. 연결된 skill 이 있으면 끝에 목차
     @classmethod
     def read_system_prompt(cls) -> str:
-        return cls.PROMPT.read_text(encoding="utf-8")
+        prompt = read_prompt(cls.PROMPT)
+        catalog = format_skill_catalog(StaticInitializer.skills, cls.NODE)
+        return f"{prompt}\n\n{catalog}" if catalog else prompt
 
     # 단위 입력: hypothesis 와 경로, 계보의 failure 전부, 이전 attempt, 다른 계보의 env_error
     @classmethod
@@ -272,7 +276,8 @@ class HackerAgent:
     # 공용 읽기 툴, poc 루트 전체 읽기, 이 대화의 쓰기, 실행, 종료 툴
     @classmethod
     def build_tools(cls, status: SessionStatus) -> list:
-        return READ_TOOLS_ASYNC + build_poc_read_tools(StaticInitializer.poc_currdir) + build_poc_tools(status)
+        return (READ_TOOLS_ASYNC + build_poc_read_tools(StaticInitializer.poc_currdir) + build_poc_tools(status)
+                + build_skill_read_tools(StaticInitializer.skills, StaticInitializer.skills_path, cls.NODE))
 
     # 성공: submit_poc 또는 give_up 이 커밋됨. 큐는 그 툴이 이미 처리했으므로 건드리지 않음
     #   (커밋 뒤 max_iterations, max_tokens, ProviderError 로 끝나도 성공. fail 을 부르면 done 항목이 pending 으로 되살아난다)

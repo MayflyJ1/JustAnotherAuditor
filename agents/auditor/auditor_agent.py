@@ -6,11 +6,13 @@ from pathlib import Path
 
 from anthropic.lib.tools import ToolError
 
+from agents.prompts import read_prompt
 from agents.recon.recon_agent import ReconAgent
 from agents.skills import build_skill_read_tools, format_skill_catalog
 from agents.tools import READ_TOOLS_ASYNC, LoggedAsyncTool
 from states.db.db import LiteConnector
 from states.db.tbl_control import TblControl
+from states.db.tbl_entrypoints import format_route_label_sql
 from states.llm.client import FATAL_STATUS, REFUSAL, LLMClient, ProviderError, Unit, UnitResult, describe_refusal
 from states.logstore import LogStore
 from states.static_init import StaticInitializer
@@ -26,7 +28,7 @@ OWNERSHIP_CHECKS = ("yes", "no", "not_applicable", "unknown")
 # control 행 + 핸들러 + 라우트 (Identifier, Hacker 입력). 추가 열은 {extra}, 조건은 {where}
 CONTROLS_SQL = """
     SELECT c.id AS control_id, fn.id AS function_id, fn.qualname, f.path || ':' || fn.start_line AS location,
-           (SELECT group_concat(e2.kind || ' ' || e2.route, '; ') FROM entrypoints e2
+           (SELECT group_concat(""" + format_route_label_sql("e2") + """, '; ') FROM entrypoints e2
             WHERE e2.function_id = fn.id AND e2.kind LIKE 'http_route:%') AS routes,
            c.auth_requirement, c.resource, c.operation, c.ownership_check, {extra}
     FROM control c JOIN entrypoints e ON e.id = c.entrypoint_id JOIN functions fn ON fn.id = e.function_id
@@ -134,7 +136,7 @@ class AuditorAgent:
         marks = ",".join("?" * len(fids))
         handler_sql = """
             SELECT fn.id AS function_id, fn.qualname, f.path || ':' || fn.start_line || '-' || fn.end_line AS span,
-                   group_concat(e.kind || ' ' || e.route, '; ') AS routes
+                   group_concat(""" + format_route_label_sql("e") + """, '; ') AS routes
             FROM functions fn JOIN files f ON f.id = fn.file_id JOIN entrypoints e ON e.function_id = fn.id
             WHERE fn.id IN ({}) AND e.kind LIKE 'http_route:%' GROUP BY fn.id ORDER BY fn.id"""
         parts = [
@@ -218,7 +220,7 @@ class AuditorAgent:
     # only_unrecorded: 기록이 빠진 핸들러가 있는 단위만 (--resume --reaudit, 실패한 단위 다시 감사)
     @classmethod
     async def run_async(cls, workers: int, only_unrecorded: bool = False) -> list[UnitResult]:
-        system = cls.PROMPT.read_text(encoding="utf-8")
+        system = read_prompt(cls.PROMPT)
         catalog = format_skill_catalog(StaticInitializer.skills, cls.NODE)    # 연결된 skill 목차
         if catalog:
             system = f"{system}\n\n{catalog}"

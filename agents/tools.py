@@ -10,6 +10,8 @@ from typing import Callable
 
 from anthropic.lib.tools import BetaAsyncFunctionTool, BetaFunctionTool, ToolError
 
+from agents.recon.codeql.run import LANGUAGE_SUFFIXES
+
 from states.llm.client import CURRENT_TASK_KEY
 from states.logstore import LogStore
 from states.poc_paths import translate_poc_columns
@@ -175,31 +177,33 @@ def read_file(path: str, start: int = 1, end: int = 200) -> str:
 
 
 @log_tool
-def grep(pattern: str, path_glob: str = "**/*.py") -> str:
+def grep(pattern: str, path_glob: str = "") -> str:
     """Search files in the target repository with a Python regular expression. Returns path:line: text for each match.
 
     Args:
         pattern: Python regular expression, matched per line.
-        path_glob: Glob relative to the target root selecting files to search, e.g. "gradio/**/*.py".
+        path_glob: Glob relative to the target root selecting files to search, e.g. "gradio/**/*.py". Empty (the default) searches the source files of the target's language.
     """
     root = StaticInitializer.target_path
     if root is None:
         raise ToolError("target not initialized")
-    return _grep_files(root, (root,), pattern, path_glob, MAX_FILE_BYTES, cached=True)
+    # 기본: 대상 언어의 확장자마다 **/*<ext>. 언어가 정해지기 전이면 python
+    globs = path_glob or tuple(f"**/*{s}" for s in LANGUAGE_SUFFIXES[StaticInitializer.language or "python"])
+    return _grep_files(root, (root,), pattern, globs, MAX_FILE_BYTES, cached=True)
 
 
-# grep, grep_poc 본문. root 기준 glob 중 resolve 결과가 allowed 안에 있는 파일만. max_file_bytes=None 이면 크기 제한 없음
-# cached: 대상 저장소 파일만 (poc 파일은 실행 중에 바뀌므로)
-def _grep_files(root: Path, allowed: tuple[Path, ...], pattern: str, path_glob: str,
+# grep, grep_poc 본문. root 기준 glob (여러 개면 합집합) 중 resolve 결과가 allowed 안에 있는 파일만
+# max_file_bytes=None 이면 크기 제한 없음. cached: 대상 저장소 파일만 (poc 파일은 실행 중에 바뀌므로)
+def _grep_files(root: Path, allowed: tuple[Path, ...], pattern: str, path_glob: str | tuple[str, ...],
                 max_file_bytes: int | None, cached: bool = False) -> str:
     try:
         rx = re.compile(pattern)
     except re.error as exc:
         raise ToolError(f"invalid regex: {exc}") from None
     # 절대 경로 glob에 NotImplementedError. 컨테이너 경로 사용하는 경우 등.
-    if Path(path_glob).is_absolute():
+    if isinstance(path_glob, str) and Path(path_glob).is_absolute():
         raise ToolError(f"path_glob must be relative to the root; absolute paths, such as files inside "
-                        f"the PoC container or the Python standard library, cannot be searched: {path_glob}")
+                        f"the PoC container or the language's standard library, cannot be searched: {path_glob}")
     files = _list_target_files(root, allowed, path_glob, max_file_bytes) if cached else \
         _list_files(root, allowed, path_glob, max_file_bytes)
     # 사전 검사: 파일 전체에 매치가 없으면 줄 단위 검사 생략. 줄 단위 매치는 전체 문자열에서도 매치되므로 결과 동일
@@ -223,10 +227,11 @@ def _grep_files(root: Path, allowed: tuple[Path, ...], pattern: str, path_glob: 
 
 
 # grep 대상 파일: root 기준 glob 중 resolve 결과가 allowed 안에 있고 크기 상한 이하인 파일. (root 기준 상대 경로, 절대 경로)
-def _list_files(root: Path, allowed: tuple[Path, ...], path_glob: str,
+def _list_files(root: Path, allowed: tuple[Path, ...], path_glob: str | tuple[str, ...],
                 max_file_bytes: int | None) -> list[tuple[str, Path]]:
     files = []
-    for f in sorted(root.glob(path_glob)):
+    globs = (path_glob,) if isinstance(path_glob, str) else path_glob
+    for f in sorted({f for g in globs for f in root.glob(g)}):
         rf = f.resolve()
         if (not any(rf.is_relative_to(r) for r in allowed) or not rf.is_file()
                 or (max_file_bytes is not None and rf.stat().st_size > max_file_bytes)):
@@ -237,7 +242,7 @@ def _list_files(root: Path, allowed: tuple[Path, ...], path_glob: str,
 
 # 대상 저장소의 glob 결과 캐시. 실행 중 대상 저장소의 파일 구성은 바뀌지 않는다는 전제 (내용 변경은 내용 캐시 키가 잡음)
 @functools.lru_cache(maxsize=TARGET_CACHE_GLOBS)
-def _list_target_files(root: Path, allowed: tuple[Path, ...], path_glob: str,
+def _list_target_files(root: Path, allowed: tuple[Path, ...], path_glob: str | tuple[str, ...],
                        max_file_bytes: int | None) -> tuple[tuple[str, Path], ...]:
     return tuple(_list_files(root, allowed, path_glob, max_file_bytes))
 

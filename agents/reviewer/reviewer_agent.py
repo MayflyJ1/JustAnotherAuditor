@@ -15,6 +15,7 @@ from anthropic.lib.tools import ToolError
 import agents.sandbox as sdbx
 from agents.base_image import BaseImageManager
 from agents.identifier.identifier_agent import CERTAINTY
+from agents.prompts import read_prompt
 from agents.sandbox import Sandbox
 from agents.skills import build_skill_read_tools, format_skill_catalog
 from agents.tools import READ_TOOLS_ASYNC, LoggedAsyncTool, _clip, build_poc_read_tools
@@ -155,7 +156,7 @@ class ReviewerAgent:
     # 프롬프트는 호출 시점에 읽는다. 연결된 skill 이 있으면 끝에 목차
     @classmethod
     def read_system_prompt(cls) -> str:
-        prompt = cls.PROMPT.read_text(encoding="utf-8")
+        prompt = read_prompt(cls.PROMPT)
         catalog = format_skill_catalog(StaticInitializer.skills, cls.NODE)
         return f"{prompt}\n\n{catalog}" if catalog else prompt
 

@@ -4,7 +4,9 @@
  *              nodes the CodeQL standard library already models as remote flow
  *              sources, and HTTP route declarations found syntactically from
  *              decorators (covers FastAPI/Flask-style routing regardless of
- *              whether the framework is modelled). See Routes.qll.
+ *              whether the framework is modelled). See Routes.qll. `guard`
+ *              (access requirement declared at registration) is not
+ *              extracted for Python yet and is always "".
  * @kind table
  * @id autocve/entrypoints
  */
@@ -32,4 +34,4 @@ where
     line = loc.getStartLine() and
     kind = "http_route:" + method
   )
-select path, kind, route, line
+select path, kind, route, "" as guard, line

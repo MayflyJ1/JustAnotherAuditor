@@ -41,6 +41,7 @@ CREATE TABLE entrypoints(
     function_id INTEGER REFERENCES functions(id),
     kind TEXT NOT NULL,
     route TEXT NOT NULL,
+    guard TEXT NOT NULL DEFAULT '',   -- 라우트 등록에 선언된 접근 요건 (권한 상수 등). 정적으로 못 찾으면 ''
     line INTEGER NOT NULL,
     source TEXT NOT NULL CHECK (source IN ('codeql', 'llm'))
 );
@@ -282,7 +283,7 @@ CREATE UNIQUE INDEX uq_queue_active ON queue(name, item_kind, item_key) WHERE st
 NEW_TABLES = ("area", "chain_step")
 # 다시 만들 테이블과, 지금 정의에만 있는 문자열 (sqlite_master.sql 에 없으면 이전 정의)
 REBUILD_MARKERS = {"hypothesis": "chain_pass", "success": "chain_pass", "merged_hypothesis": "location",
-                   "queue": "'detective'"}
+                   "queue": "'detective'", "entrypoints": "guard"}
 
 
 def _table_ddl(name: str) -> str:
@@ -416,7 +417,8 @@ def parse_codeql(codeql_out: Path) -> dict:
         eid = len(ep_rows) + 1
         file_id, line = m.find_file_id(r["path"]), int(r["line"])
         func_id = m.find_enclosing(file_id, line)
-        ep_rows.append((eid, file_id, func_id, r["kind"], r["route"], line, "codeql"))
+        # guard 열이 없는 산출물 (언어 분리 전 codeql 결과를 --reuse-codeql) 은 ''
+        ep_rows.append((eid, file_id, func_id, r["kind"], r["route"], r.get("guard") or "", line, "codeql"))
         ep_by_line.setdefault((file_id, line), []).append(eid)
         if r["kind"].startswith("http_route:") and func_id is not None:
             route_ep_by_func.setdefault(func_id, []).append(eid)
@@ -522,7 +524,7 @@ def parse_codeql(codeql_out: Path) -> dict:
                               [(i, p) for p, i in m.file_ids.items()])
     LiteConnector.executemany("INSERT INTO functions VALUES (?,?,?,?,?,?)", func_rows)
     LiteConnector.executemany("INSERT INTO calls VALUES (?,?,?,?,?,?,?,?)", call_rows)
-    LiteConnector.executemany("INSERT INTO entrypoints VALUES (?,?,?,?,?,?,?)", ep_rows)
+    LiteConnector.executemany("INSERT INTO entrypoints VALUES (?,?,?,?,?,?,?,?)", ep_rows)
     LiteConnector.executemany("INSERT INTO sinkable VALUES (?,?,?,?,?,?,?,?)", sink_rows)
     LiteConnector.executemany("INSERT INTO defense VALUES (?,?,?,?,?,?,?)", def_rows)
     LiteConnector.executemany("INSERT INTO defense_sites VALUES (?,?,?,?,?,?)", site_rows)

@@ -14,11 +14,13 @@ from pathlib import Path
 from anthropic.lib.tools import ToolError
 
 from agents.auditor.auditor_agent import CONTROLS_SQL
+from agents.prompts import read_prompt
 from agents.recon.recon_agent import ReconAgent, add_taint_path
 from agents.skills import build_skill_read_tools, format_skill_catalog
 from agents.tools import READ_TOOLS_ASYNC, LoggedAsyncTool, make_async
 from states.db.db import LiteConnector
 from states.db.db_build import route_hash
+from states.db.tbl_entrypoints import format_guard_sql
 from states.db.tbl_hypothesis import TblHypothesis
 from states.db.tbl_hypothesis_counter import TblHypothesisCounter
 from states.db.tbl_merged_hypothesis import TblMergedHypothesis
@@ -44,7 +46,7 @@ ROUTE_SQL = """(SELECT group_concat(coalesce(fn.qualname, '<module>') || '@' || 
 
 # taint path 목록 공통 컬럼. 조건은 {where}
 PATHS_SQL = f"""
-    SELECT tp.id, tp.source, e.kind AS entrypoint_kind, e.route AS http_route,
+    SELECT tp.id, tp.source, e.kind AS entrypoint_kind, e.route AS http_route, e.guard AS entrypoint_guard,
            ef.path || ':' || e.line AS entrypoint_location, s.kind AS sink_kind, s.sink_poss,
            sf.path || ':' || s.line AS sink_location, {ROUTE_SQL}
     FROM taint_paths tp LEFT JOIN entrypoints e ON e.id = tp.entrypoint_id LEFT JOIN files ef ON ef.id = e.file_id
@@ -99,7 +101,7 @@ class IdentifierAgent:
     # 프롬프트는 호출 시점에 읽는다. 연결된 skill 이 있으면 끝에 목차
     @classmethod
     def read_system_prompt(cls) -> str:
-        prompt = cls.PROMPT.read_text(encoding="utf-8")
+        prompt = read_prompt(cls.PROMPT)
         catalog = format_skill_catalog(StaticInitializer.skills, cls.NODE)
         return f"{prompt}\n\n{catalog}" if catalog else prompt
 
@@ -185,7 +187,7 @@ class IdentifierAgent:
             table("Hypothesis under recheck", f"""
                 SELECT h.id, h.root_id, h.origin, h.descr, h.certainty, h.cvss, h.taint_path_id, {ROUTE_SQL},
                        h.control_id, h.missing_check,
-                       (SELECT group_concat(e2.route, '; ') FROM entrypoints e2
+                       (SELECT group_concat(e2.route || {format_guard_sql("e2")}, '; ') FROM entrypoints e2
                         WHERE e2.function_id = ce.function_id AND e2.kind LIKE 'http_route:%') AS control_routes,
                        c.auth_requirement, c.checks, c.ownership_check, c.note AS control_note
                 FROM hypothesis h LEFT JOIN taint_paths tp ON tp.id = h.taint_path_id

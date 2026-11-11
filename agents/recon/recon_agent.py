@@ -15,12 +15,13 @@ from anthropic.lib.tools import ToolError
 
 from agents.detective.area_tools import build_area_tool, find_recon_area_gaps
 from agents.detective.detective_session import DetectiveKind, DetectiveSession, build_finish_tool
+from agents.prompts import read_prompt
 from agents.tools import READ_TOOLS, READ_TOOLS_ASYNC, log_tool, make_async, resolve_target
 from states.db.db import LiteConnector
 from states.db.db_build import SNIPPET_MAX, route_hash
 from states.db.tbl_defense import TblDefense
 from states.db.tbl_defense_sites import TblDefenseSites
-from states.db.tbl_entrypoints import TblEntrypoints
+from states.db.tbl_entrypoints import TblEntrypoints, format_route_label_sql
 from states.db.tbl_files import TblFiles
 from states.db.tbl_functions import TblFunctions
 from states.db.tbl_peer_groups import TblPeerGroups
@@ -280,13 +281,14 @@ class ReconAgent:
             return "\n\n".join([
                 f"# Recon global pass\nExcluded directories: {', '.join(StaticInitializer.exclude) or '(none)'}",
                 cls._format_table("Entrypoints", f"""
-                    SELECT e.id, e.kind, e.route, f.path || ':' || e.line AS location, fn.id AS function_id, fn.qualname
+                    SELECT e.id, e.kind, e.route, e.guard, f.path || ':' || e.line AS location, fn.id AS function_id,
+                           fn.qualname
                     FROM entrypoints e JOIN files f ON f.id = e.file_id
                     LEFT JOIN functions fn ON fn.id = e.function_id
                     WHERE e.id IN ({marks}) ORDER BY f.path, e.line""", tuple(ep_ids)),
                 cls._format_table("Route handlers", f"""
                     SELECT fn.id AS function_id, fn.qualname, f.path || ':' || fn.start_line || '-' || fn.end_line AS span,
-                           group_concat(e.kind || ' ' || e.route, '; ') AS routes
+                           group_concat({format_route_label_sql("e")}, '; ') AS routes
                     FROM entrypoints e JOIN functions fn ON fn.id = e.function_id JOIN files f ON f.id = fn.file_id
                     WHERE e.id IN ({marks}) AND e.kind LIKE 'http_route:%'
                     GROUP BY fn.id ORDER BY f.path, fn.start_line""", tuple(ep_ids)),
@@ -322,7 +324,7 @@ class ReconAgent:
         return "\n\n".join([
             head,
             cls._format_table("Entrypoints", f"""
-                SELECT e.id, e.kind, e.route, f.path || ':' || e.line AS location, e.source
+                SELECT e.id, e.kind, e.route, e.guard, f.path || ':' || e.line AS location, e.source
                 FROM entrypoints e JOIN files f ON f.id = e.file_id WHERE e.id IN ({marks}) ORDER BY e.line""", eps),
             cls._format_table("Calls made here", f"""
                 SELECT c.line, c.callee_name, fn.id AS callee_function_id, fn.qualname AS callee_qualname,
@@ -383,7 +385,7 @@ class ReconAgent:
                  + [t for t in build_finish_tool(session) if t.name == "finish_audit"])
         try:
             r = await LLMClient.run_tools_async(node=cls.NODE, task_key=key,
-                                                system=cls.PROMPT.read_text(encoding="utf-8"),
+                                                system=read_prompt(cls.PROMPT),
                                                 messages=[{"role": "user", "content": cls.summarize_areas()}],
                                                 tools=tools, max_tokens=cls.MAX_TOKENS,
                                                 max_iterations=cls.AREAS_MAX_ITERATIONS)
@@ -447,7 +449,7 @@ class ReconAgent:
     # 동기 순차 실행. cli 는 run_async 를 쓴다 (나중에 쓰일 수 있어 남김)
     @classmethod
     def run(cls) -> list[UnitResult]:
-        system = cls.PROMPT.read_text(encoding="utf-8")
+        system = read_prompt(cls.PROMPT)
         units = cls.select_units()
         return [cls.run_unit(u, system) for u in units[1:] + units[:1]]
 
@@ -456,7 +458,7 @@ class ReconAgent:
     # worker 수는 AgentOrchestrator.WORKERS["recon"] (한 곳)
     @classmethod
     async def run_async(cls, workers: int) -> list[UnitResult]:
-        system = cls.PROMPT.read_text(encoding="utf-8")
+        system = read_prompt(cls.PROMPT)
         units = cls.select_units()
         cls.units_total, cls.units_done = len(units), 0      # cli 상태 줄용 진행 수
         if not units:

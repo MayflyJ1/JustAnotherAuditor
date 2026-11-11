@@ -18,6 +18,7 @@ from agents.detective.chain_tools import (CATALOG_TEXT_MAX, SEED_TEXT_MAX, find_
                                           list_chain_areas, select_part, select_parts, select_seeds)
 from agents.detective.detective_session import DetectiveKind, DetectiveSession, build_finish_tool
 from agents.identifier.identifier_agent import CERTAINTY, MISSING_CHECKS
+from agents.prompts import read_prompt
 from agents.tools import READ_TOOLS_ASYNC, LoggedAsyncTool, load_lines
 from states.db.db import LiteConnector
 from states.db.db_build import route_hash
@@ -127,7 +128,7 @@ class DetectiveAgent:
                  + [t for t in build_finish_tool(session) if t.name == "finish_audit"])
         try:
             r = await LLMClient.run_tools_async(node=cls.NODE, task_key=key,
-                                                system=cls.PROMPT.read_text(encoding="utf-8"),
+                                                system=read_prompt(cls.PROMPT),
                                                 messages=[{"role": "user", "content": cls.summarize_plan()}],
                                                 tools=tools, max_tokens=cls.MAX_TOKENS,
                                                 max_iterations=cls.PLAN_MAX_ITERATIONS)
@@ -470,7 +471,7 @@ class DetectiveAgent:
         permanent = False
         try:
             r = await LLMClient.run_tools_async(
-                node=cls.NODE, task_key=unit.key, system=cls.PROMPT.read_text(encoding="utf-8"),
+                node=cls.NODE, task_key=unit.key, system=read_prompt(cls.PROMPT),
                 messages=[{"role": "user", "content": cls.summarize(unit, session)}],
                 tools=cls.build_tools(unit, session), max_tokens=cls.MAX_TOKENS,
                 max_iterations=cls.RECHECK_MAX_ITERATIONS if recheck else cls.MAX_ITERATIONS)
