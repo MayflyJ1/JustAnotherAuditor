@@ -10,11 +10,12 @@ from typing import Optional
 
 from agents.dockerfile_parser import derive_base_dockerfile, normalize_dockerfile, read_from_image
 from agents.sandbox import Sandbox
+from states.db.db import LiteConnector
 from states.logstore import LogStore
 
 MAX_BASES = 5                  # 대상당 상한 (failed 제외). 넘으면 등록하지 않는다
 TAG_REPO = "autocve-base"      # 태그: autocve-base:<target>-<commit12>-<sha8>
-MAX_SHOWN_CHARS = 4_000        # Hacker, Reviewer 입력에 넣는 base Dockerfile 하나의 상한
+MAX_SHOWN_CHARS = 4_000        # Hacker, Reviewer 입력에 넣는 base Dockerfile, 원본 run.sh 하나의 상한
 _PATH_UNSAFE = re.compile(r"[^a-z0-9_.-]+")
 
 
@@ -75,6 +76,11 @@ class BaseImageManager:
     @classmethod
     def ready(cls) -> list[BaseImageEntry]:
         return [e for e in cls.entries.values() if e.status == "ready"]
+
+    # 기능이 켜져 있는데 (git 대상) 빌드를 마친 base (ready, failed) 가 아직 없음. orchestrator 의 hacker 동시 실행 제한
+    @classmethod
+    def is_warming_up(cls) -> bool:
+        return cls.root is not None and not any(e.status in ("ready", "failed") for e in cls.entries.values())
 
     @classmethod
     def find(cls, image: Optional[str]) -> Optional[BaseImageEntry]:
@@ -177,7 +183,25 @@ class BaseImageManager:
     def read_dockerfile(cls, entry: BaseImageEntry) -> str:
         return (cls.root / entry.sha / "Dockerfile").read_text(encoding="utf-8")
 
+    # 원본 PoC 의 run.sh (base 를 쓴 PoC 가 대상을 띄우는 방법). 없으면 None
+    @classmethod
+    def read_source_run_sh(cls, entry: BaseImageEntry) -> Optional[str]:
+        f = cls.root.parent / "poc" / entry.source / "run.sh"     # root 는 run_dir/base, PoC 는 run_dir/poc
+        return f.read_text(encoding="utf-8", errors="replace") if f.is_file() else None
+
+    # 원본 PoC 의 리뷰 결과 한 줄. success 행이면 승인, failure 행이면 마지막 사유, 둘 다 없으면 리뷰 전
+    @staticmethod
+    def describe_source_review(source: str) -> str:
+        from states.poc_paths import encode_poc_dir   # poc_paths 가 static_init 을, static_init 이 이 모듈을 import
+        key = encode_poc_dir(source)
+        if LiteConnector.scalar("SELECT COUNT(*) FROM success WHERE poc_dir = ?", (key,)):
+            return "confirmed by review"
+        rows = LiteConnector.query("SELECT failure_cause FROM failure WHERE poc_dir = ? ORDER BY id DESC LIMIT 1",
+                                   (key,))
+        return f"not confirmed: {rows[0]['failure_cause']}" if rows else "not reviewed yet"
+
     # Hacker 입력. ready 가 없으면 빈 문자열 (섹션 생략)
+    # base 마다 Dockerfile 과 원본 PoC 의 run.sh: 대상을 띄우는 절차 (서비스, 환경 변수, 계정) 를 hacker 마다 다시 찾지 않게
     @classmethod
     def format_hacker_section(cls) -> str:
         ready = cls.ready()
@@ -187,10 +211,15 @@ class BaseImageManager:
                  "These images are already built on this host from earlier proofs of concept on this target: the "
                  "target is copied to /target and its dependencies are installed. Starting your Dockerfile with "
                  "`FROM <tag>` skips that installation; then add only what your proof of concept needs and do not "
-                 "install the dependencies again. If none fits (other OS, services or versions), write your own."]
+                 "install the dependencies again. If none fits (other OS, services or versions), write your own. "
+                 "The run.sh of the proof of concept each image came from shows how it started the target "
+                 "(services, environment variables, accounts); reuse what fits instead of working it out again."]
         for e in ready:
-            parts.append(f"### {e.tag}\nBuilt from {e.source}/Dockerfile\n```dockerfile\n"
-                         f"{cls._clip(cls.read_dockerfile(e)).rstrip()}\n```")
+            part = (f"### {e.tag}\nBuilt from {e.source}/Dockerfile ({cls.describe_source_review(e.source)})\n"
+                    f"```dockerfile\n{cls._clip(cls.read_dockerfile(e)).rstrip()}\n```")
+            if (run_sh := cls.read_source_run_sh(e)) is not None:
+                part += f"\n{e.source}/run.sh\n```bash\n{cls._clip(run_sh).rstrip()}\n```"
+            parts.append(part)
         return "\n\n".join(parts)
 
     # Reviewer 입력. PoC 의 첫 FROM 이 등록된 base 일 때만

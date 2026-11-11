@@ -24,6 +24,9 @@ class AgentOrchestrator:
     AGENTS = {"identifier": IdentifierAgent, "detective": DetectiveAgent, "hacker": HackerAgent,
               "reviewer": ReviewerAgent}
     QUEUE_OF = {"identifier": "identifier", "detective": "detective", "hacker": "hacker", "reviewer": "review"}
+    # base image 가 하나라도 빌드를 마칠 때까지 일하는 hacker worker 수. 대상을 띄우는 법을 모든 hacker 가
+    # 각자 처음부터 찾는 것 (unleash: 128 개가 100 턴을 코드 읽기에 소진) 을 막는다
+    WARMUP_HACKERS = 16
 
     def __init__(self, *a, **kw) -> None:
         raise RuntimeError("AgentOrchestrator is a non-instance class")
@@ -47,6 +50,7 @@ class AgentOrchestrator:
     # 정지 상태 (네 큐 모두 비었음) 가 되면 체인 단계의 다음 회차를 적재하고 계속, 다음 회차가 없으면 종료 (chain_tools.plan_chain_pass)
     # 여러 worker 가 동시에 정지 상태를 볼 수 있어 잠금 안에서 한 번만 적재한다. 종료하는 worker 도 모두 잠금을 거친다
     # 초기 단계: Hacker, Reviewer worker 는 시작 시점에 identifier 큐에 있던 항목이 모두 done / failed 가 될 때까지 기다림
+    # 그 뒤에도 base image 가 빌드를 마치기 전 (BaseImageManager.is_warming_up) 에는 hacker worker 중 WARMUP_HACKERS 개만 꺼낸다
     # Detective 는 기다리지 않고 바로 시작 (가설은 등록하는 대로 hacker 큐에 들어가 hacker 시작을 기다린다)
     # FATAL_STATUS로 worker 하나가 raise 하면 TaskGroup이 나머지를 취소. 진행 중이던 항목은 running 으로 남김
     @classmethod
@@ -56,14 +60,17 @@ class AgentOrchestrator:
         results: dict[str, list[UnitResult]] = {name: [] for name in cls.AGENTS}
         chain_lock = asyncio.Lock()
 
-        async def work(name: str) -> None:
+        async def work(name: str, index: int) -> None:
             # 초기 단계. loop 없이 identifier 완료
             if name not in ("identifier", "detective"):
                 while cls.has_active(initial):
                     await asyncio.sleep(POLL_SEC)
             # 본 루프
             while True:
-                row = QueueManager.pop(cls.QUEUE_OF[name])
+                if name == "hacker" and index >= cls.WARMUP_HACKERS and BaseImageManager.is_warming_up():
+                    row = None
+                else:
+                    row = QueueManager.pop(cls.QUEUE_OF[name])
                 if row is not None:
                     results[name].append(await cls.AGENTS[name].run_unit(row))
                 elif not cls.has_active_items():
@@ -77,8 +84,8 @@ class AgentOrchestrator:
         try:
             async with asyncio.TaskGroup() as tg:
                 for name in cls.AGENTS:
-                    for _ in range(cls.WORKERS[name]):
-                        tg.create_task(work(name))
+                    for i in range(cls.WORKERS[name]):
+                        tg.create_task(work(name, i))
         except* ProviderError as eg:
             raise eg.exceptions[0] from None
         finally:
