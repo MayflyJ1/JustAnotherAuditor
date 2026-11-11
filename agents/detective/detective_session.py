@@ -174,7 +174,7 @@ class DetectiveSession:
 # 대화마다 새로 만든다. session 은 클로저로 고정 (동시에 도는 단위끼리 섞이지 않게)
 def build_finish_tool(session: DetectiveSession) -> list[LoggedAsyncTool]:
 
-    async def record_coverage(item: str, verdict: str, evidence: str) -> str:
+    async def record_coverage(item: str, evidence: str, verdict: str = "checked") -> str:
         """Record your verdict for one item of the coverage checklist in the user message. Recording an item again replaces the earlier verdict.
 
         Args:

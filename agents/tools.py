@@ -177,18 +177,28 @@ def read_file(path: str, start: int = 1, end: int = 200) -> str:
 
 
 @log_tool
-def grep(pattern: str, path_glob: str = "") -> str:
+def grep(pattern: str, path_glob: str = "", path: str = "") -> str:
     """Search files in the target repository with a Python regular expression. Returns path:line: text for each match.
 
     Args:
         pattern: Python regular expression, matched per line.
         path_glob: Glob relative to the target root selecting files to search, e.g. "gradio/**/*.py". Empty (the default) searches the source files of the target's language.
+        path: Instead of path_glob: one file to search, or a directory whose source files to search.
     """
     root = StaticInitializer.target_path
     if root is None:
         raise ToolError("target not initialized")
+    if path and path_glob:
+        raise ToolError("give path_glob or path, not both")
     # 기본: 대상 언어의 확장자마다 **/*<ext>. 언어가 정해지기 전이면 python
-    globs = path_glob or tuple(f"**/*{s}" for s in LANGUAGE_SUFFIXES[StaticInitializer.language or "python"])
+    suffixes = LANGUAGE_SUFFIXES[StaticInitializer.language or "python"]
+    if path:
+        p = resolve_target(path)
+        if not p.exists():
+            raise ToolError(f"no such file or directory: {path}")
+        globs = path if p.is_file() else tuple(f"{path.rstrip('/')}/**/*{s}" for s in suffixes)
+    else:
+        globs = path_glob or tuple(f"**/*{s}" for s in suffixes)
     return _grep_files(root, (root,), pattern, globs, MAX_FILE_BYTES, cached=True)
 
 
