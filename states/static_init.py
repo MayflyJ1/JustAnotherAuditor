@@ -10,8 +10,7 @@ from typing import Optional
 
 from dotenv import load_dotenv
 
-from agents.recon.codeql.run import (LANGUAGE_FILE, OUTPUTS, normalize_exclude, read_codeql_language,
-                                     read_codescanning_exclude)
+from agents.recon.codeql.run import (LANGUAGE_FILE, OUTPUTS, normalize_exclude, read_codeql_language, read_codeql_routes, read_codescanning_exclude)
 import agents.sandbox as sdbx
 from agents.base_image import BaseImageManager
 from agents.sandbox import Sandbox
@@ -59,6 +58,7 @@ class StaticInitializer:
     exclude: tuple[str, ...] = ()   # target 기준 상대 디렉터리. codeql 추출 (paths-ignore) 과 recon 쓰기 툴에서 제외
     models_path: Optional[Path] = None
     language: Optional[str] = None    # --language 또는 자동 판별. codeql pack, reuse 산출물 선택
+    routes_path: Optional[Path] = None   # --routes. None 이면 pack 의 기본 Routes.qll. reuse 산출물 선택에도 쓴다
     exec_network_none: bool = False   # --exec-network-none. PoC run 단계 네트워크 차단
     docker_concurrency: Optional[int] = None   # --docker-concurrency. None 이면 sandbox.SANDBOX_CONCURRENCY
     security_policy_paths: tuple[Path, ...] = ()   # --security-policy (반복). 비면 대상에서 탐색
@@ -154,7 +154,8 @@ class StaticInitializer:
         upgrade_schema()
 
     # 새 실행: codeql 실행 가능 여부만 확인. 디렉터리는 init_run_dir 에서 run_dir/codeql
-    # reuse: out_root/*/codeql 중 산출물이 모두 있고 paths-ignore 가 exclude 와, 언어가 language 와 같은 가장 최근 디렉터리
+    # reuse: out_root/*/codeql 중 지금 실행과 같은 조건으로 만든 가장 최근 디렉터리 사용
+    # 조건: 산출물이 모두 존재, paths-ignore가 exclude 와 같음, 언어가 같음, route 모델이 같음
     @classmethod
     def init_codeql(cls) -> None:
         if cls.out_root is None:
@@ -162,13 +163,15 @@ class StaticInitializer:
         root = Path(cls.out_root).resolve()
         if cls.reuse_codeql:
             exclude = set(normalize_exclude(cls.exclude))
+            routes = cls.routes_path.read_text(encoding="utf-8") if cls.routes_path else None
             runs = sorted((d for d in root.glob("*/codeql")
                            if d.is_dir() and all((d / o).is_file() for o in OUTPUTS)
                            and read_codescanning_exclude(d) == exclude
-                           and read_codeql_language(d) == cls.language), key=lambda d: d.parent.name)
+                           and read_codeql_language(d) == cls.language
+                           and read_codeql_routes(d) == routes), key=lambda d: d.parent.name)
             if not runs:
-                raise InitializeFailedError(f"no reusable codeql output in {root} with exclude {sorted(exclude)}"
-                                            f" and language {cls.language}")
+                raise InitializeFailedError(f"no reusable codeql output in {root} with exclude {sorted(exclude)},"
+                                            f" language {cls.language} and routes {cls.routes_path or 'default'}")
             cls.codeql_currdir = runs[-1]
         elif shutil.which("codeql") is None:
             raise InitializeFailedError("codeql not found in PATH")
@@ -357,6 +360,7 @@ class StaticInitializer:
         cls.reuse_codeql = False
         cls.exclude = ()
         cls.language = None
+        cls.routes_path = None
         cls.exec_network_none = False
         cls.docker_concurrency = None
         cls.security_policy_paths = ()

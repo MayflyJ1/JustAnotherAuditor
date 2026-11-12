@@ -131,6 +131,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="codeql 추출에서 제외할 target 기준 상대 디렉터리. 반복 지정 (예: --exclude test --exclude demo)")
     ap.add_argument("--language", choices=available_languages(), default=None,
                     help="codeql 언어 (기본: 대상의 코드 파일 수로 자동 판별)")
+    ap.add_argument("--routes", type=Path, default=None, metavar="FILE",
+                    help="pack 의 기본 Routes.qll 대신 쓸 route 모델 .qll. routeHandler, routeParameter 를 정의하고,"
+                         " import DefaultRoutes as D 로 기본 모델을 확장할 수 있다")
     ap.add_argument("--reuse-codeql", action="store_true",
                     help="codeql 실행 없이 <out-dir> 의 가장 최근 산출물로 db 구축")
     ap.add_argument("--skip-recon", action="store_true",
@@ -223,6 +226,8 @@ def print_header(mode: str = "") -> None:
     Console.line(f"  policy  {describe_policy()}")
     if StaticInitializer.language:
         Console.line(f"  lang    {StaticInitializer.language}")
+    if StaticInitializer.routes_path:
+        Console.line(f"  routes  {show_path(StaticInitializer.routes_path)}")
     # --verbose: 지금까지의 절대 경로 줄
     Console.detail(f"target: {StaticInitializer.target_path}")
     Console.detail(f"db:     {StaticInitializer.db_path}")
@@ -367,11 +372,11 @@ def print_summary(started: float, attempts: list, hacking: bool, reported: bool)
 
 
 REPORT_ONLY_CONFLICTS = (("db", "--db"), ("out_dir", "--out-dir"), ("reuse_codeql", "--reuse-codeql"),
-                         ("language", "--language"),
+                         ("language", "--language"), ("routes", "--routes"),
                          ("skip_recon", "--skip-recon"), ("skip_lv2", "--skip-lv2"), ("skip_report", "--skip-report"))
 # --resume: 지도, recon, audit, 큐 적재에만 쓰이는 옵션 (조용히 무시하면 적용됐다고 착각할 수 있다)
 RESUME_CONFLICTS = (("db", "--db"), ("out_dir", "--out-dir"), ("reuse_codeql", "--reuse-codeql"), ("exclude", "--exclude"),
-                    ("language", "--language"),
+                    ("language", "--language"), ("routes", "--routes"),
                     ("skip_recon", "--skip-recon"), ("skip_lv2", "--skip-lv2"),
                     ("extensive_defense_check", "--extensive-defense-check"), ("report_only", "--report-only"))
 
@@ -465,6 +470,11 @@ def main_run(args: argparse.Namespace) -> int:
     StaticInitializer.db_path = args.db   # None 이면 init_storage 가 run_dir/map.sqlite 로 정한다
     StaticInitializer.reuse_codeql = args.reuse_codeql
     StaticInitializer.exclude = tuple(args.exclude)
+    if args.routes is not None:
+        if not args.routes.is_file() or args.routes.suffix != ".qll":
+            Console.error(f"--routes must be an existing .qll file: {args.routes}")
+            return 1
+        StaticInitializer.routes_path = args.routes.resolve()
     if not resume and args.target.is_dir():   # 없는 대상은 init_target 이 오류
         try:
             StaticInitializer.language = args.language or detect_language(args.target, StaticInitializer.exclude)
@@ -514,6 +524,7 @@ def main_run(args: argparse.Namespace) -> int:
         if not resume and not args.reuse_codeql:
             run_codeql(StaticInitializer.target_path, StaticInitializer.codeql_currdir, StaticInitializer.language,
                        ram=args.ram, max_paths=args.max_paths, exclude=StaticInitializer.exclude,
+                       routes=StaticInitializer.routes_path,
                        progress=lambda step: Console.status(f"{prefix}codeql {step}..."))
         if not resume:
             Console.status(prefix + "building map...")

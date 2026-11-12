@@ -1,14 +1,18 @@
 /**
- * HTTP route handlers found syntactically from decorators (FastAPI/Flask style)
- * and from class registrations (Flask-RESTful add_resource, Flask add_url_rule
- * with as_view, add_url_rule with the class itself as the view as indico's
- * IndicoBlueprint does), Flask add_url_rule with a function view, Django URL
- * patterns (path, re_path, url) and DRF router.register,
- * whether or not CodeQL models the framework. Shared by entrypoints.ql and
+ * Default route model: HTTP route handlers found syntactically from decorators (FastAPI/Flask style)
+ * and from class registrations (Flask-RESTful add_resource, Flask add_url_rule with as_view),
+ * Flask add_url_rule with a function view, Django URL patterns (path, re_path, url) and DRF
+ * router.register, whether or not CodeQL models the framework. Shared by entrypoints.ql and
  * taintpaths.ql so both use the same definition of a route.
  *
  * Purely syntactic on purpose: false positives (e.g. `@cache.get`) are accepted,
  * missed routes are not.
+ *
+ * A target with its own registration style passes its model with `--routes FILE`. That file
+ * replaces this one and must define `routeHandler(Function f, string method, string route)` and
+ * `routeParameter(DataFlow::ParameterNode p)`. This default is then available as
+ * `DefaultRoutes`, so the file can extend it: `import DefaultRoutes as D` and
+ * `D::routeHandler(f, method, route) or ...`.
  */
 
 import python
@@ -29,11 +33,7 @@ private string routeText(Expr e) {
   not e instanceof StringLiteral and result = ""
 }
 
-/**
- * Holds if `f` is decorated with `<x>.<method>(...)`; `route` is the literal first argument, or "".
- * Also a wrapper decorator `<wrap>(<x>.<method>, "/path", ...)` that registers the route itself
- * (e.g. romm `protected_route(router.get, "/roms", scopes)`); `route` is then the second argument.
- */
+/** Holds if `f` is decorated with `<x>.<method>(...)`; `route` is the literal first argument, or "". */
 predicate routeHandler(Function f, string method, string route) {
   classRouteHandler(f, method, route)
   or
@@ -55,14 +55,6 @@ predicate routeHandler(Function f, string method, string route) {
   // Flask `<x>.add_url_rule("<rule>", <endpoint>, <function>)` (or `view_func=`)
   refersToFunction(addUrlRule(_, route), f) and
   method = "route"
-  or
-  exists(Call deco, Attribute meth |
-    deco = f.getADecorator() and
-    meth = deco.getArg(0) and
-    method = meth.getName() and
-    method = routeMethod() and
-    route = routeText(deco.getArg(1))
-  )
 }
 
 /** Gets the value passed as keyword argument `name` in `call`. */
@@ -95,8 +87,8 @@ private string importedFrom(Name n) {
 }
 
 /**
- * Gets the name that `n` has in the module it is imported from: `handler` for `from m import handler as api_handler`
- * (indico), else the name of `n` itself.
+ * Gets the name that `n` has in the module it is imported from: `handler` for `from m import handler as api_handler`,
+ * else the name of `n` itself.
  */
 private string sourceName(Name n) {
   exists(Alias al, ImportMember im |
@@ -133,7 +125,7 @@ private predicate namesClass(Name n, Class c) {
 
 /**
  * Gets the view of `<x>.add_url_rule(<rule>, <endpoint>, <view>)` (or `rule=`, `view_func=`); `route` is the literal
- * rule, or "" when it is built at runtime (indico `prefix + '/attachments'` in a loop).
+ * rule, or "" when it is built at runtime (e.g. `prefix + '/attachments'` in a loop).
  */
 private Expr addUrlRule(Call reg, string route) {
   exists(Attribute a |
@@ -242,26 +234,6 @@ private predicate refersToFunction(Expr e, Function f) {
   )
 }
 
-/**
- * Holds if class `c` itself is the view of `<x>.add_url_rule(...)`: blueprints that turn the class into a view
- * (indico `IndicoBlueprint` with its `RH` request handlers). Not plain Flask, which needs `as_view`.
- * Also a class passed to a call that builds the view (indico `_dispatch(RHEventX, RHCategoryX)` picks one per request).
- */
-private predicate directClass(Class c, string route) {
-  refersToClass([addUrlRule(_, route), addUrlRule(_, route).(Call).getAnArg()], c)
-}
-
-/**
- * indico `RH` request handler hooks, called in this order for each request (`RH._do_process`): `_process_args`
- * loads objects from the URL and request, `_check_access` checks permission, `_process` (or `_process_<VERB>`) acts.
- */
-private string rhMethod() {
-  result in [
-      "_process_args", "_check_access", "_process", "_process_GET", "_process_POST", "_process_PUT",
-      "_process_PATCH", "_process_DELETE"
-    ]
-}
-
 /** Holds if `reg` is Django `path`/`re_path`/`url("<route>", view, ...)`; `view` is the second argument or `view=`. */
 private predicate djangoPath(Call reg, string route, Expr view) {
   [reg.getFunc().(Name).getId(), reg.getFunc().(Attribute).getName()] in ["path", "re_path", "url"] and
@@ -280,7 +252,7 @@ private predicate djangoClass(Class c, string route) {
     a.getName() = "register" and
     route = [reg.getArg(0), keywordValue(reg, "prefix")].(StringLiteral).getText() and
     refersToClass([reg.getArg(1), keywordValue(reg, "viewset")], c) and
-    // a router is an instance; `<Class>.register("json", JSONSerializer)` is a class-level registry (indico)
+    // a router is an instance; `<Class>.register("json", JSONSerializer)` is a class-level registry
     not refersToClass(a.getObject(), _)
   )
   or
@@ -340,19 +312,6 @@ predicate classRouteHandler(Function f, string method, string route) {
     f = a.getAMethod() and
     method = f.getName() and
     (method = djangoViewMethod() or isDrfAction(f))
-  )
-  or
-  // the hook that runs: defined in the class or its nearest source base defining it (access checks live in
-  // shared bases such as `RHManageEventBase`; overridden hooks of further bases, e.g. the empty `RH._check_access`, do not run)
-  exists(Class c, Class a |
-    directClass(c, route) and
-    ancestorOrSelf(c, a) and
-    f = a.getAMethod() and
-    method = f.getName() and
-    method = rhMethod() and
-    not exists(Class b |
-      ancestorOrSelf(c, b) and ancestorOrSelf(b, a) and b != a and b.getAMethod().getName() = method
-    )
   )
 }
 
