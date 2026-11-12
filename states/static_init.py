@@ -10,7 +10,8 @@ from typing import Optional
 
 from dotenv import load_dotenv
 
-from agents.recon.codeql.run import (LANGUAGE_FILE, OUTPUTS, normalize_exclude, read_codeql_language, read_codeql_routes, read_codescanning_exclude)
+from agents.recon.codeql.run import (LANGUAGE_FILE, OUTPUTS, match_exclude_glob, normalize_exclude, normalize_exclude_glob,
+                                     read_codeql_language, read_codeql_routes, read_codescanning_exclude)
 import agents.sandbox as sdbx
 from agents.base_image import BaseImageManager
 from agents.sandbox import Sandbox
@@ -55,7 +56,8 @@ class StaticInitializer:
     target_path: Optional[Path] = None
     db_path: Optional[Path] = None
     reuse_codeql: bool = False
-    exclude: tuple[str, ...] = ()   # target 기준 상대 디렉터리. codeql 추출 (paths-ignore) 과 recon 쓰기 툴에서 제외
+    exclude: tuple[str, ...] = ()   # --exclude-dir. target 기준 상대 디렉터리. codeql 추출 (paths-ignore) 과 recon 쓰기 툴에서 제외
+    exclude_glob: tuple[str, ...] = ()   # --exclude-file. target 기준 glob 패턴. exclude 와 같은 곳에서 제외
     models_path: Optional[Path] = None
     language: Optional[str] = None    # --language 또는 자동 판별. codeql pack, reuse 산출물 선택
     routes_path: Optional[Path] = None   # --routes. None 이면 pack 의 기본 Routes.qll. reuse 산출물 선택에도 쓴다
@@ -162,7 +164,7 @@ class StaticInitializer:
             raise InitializeFailedError("out_root")
         root = Path(cls.out_root).resolve()
         if cls.reuse_codeql:
-            exclude = set(normalize_exclude(cls.exclude))
+            exclude = set(normalize_exclude(cls.exclude)) | set(normalize_exclude_glob(cls.exclude_glob))
             routes = cls.routes_path.read_text(encoding="utf-8") if cls.routes_path else None
             runs = sorted((d for d in root.glob("*/codeql")
                            if d.is_dir() and all((d / o).is_file() for o in OUTPUTS)
@@ -292,7 +294,8 @@ class StaticInitializer:
             raise InitializeFailedError(f"models config({p}): {e}") from None
         cls.models_path = p
 
-    # path 가 exclude 디렉터리 아래인지. 경로 구성요소 단위 앞부분 일치 (test 는 test/a.py 만, tests/a.py 는 아님)
+    # path 가 exclude 디렉터리 아래이거나 exclude_glob 패턴에 맞는지 (상위 디렉터리가 맞아도 제외)
+    # 디렉터리는 경로 구성요소 단위 앞부분 일치 (test 는 test/a.py 만, tests/a.py 는 아님)
     @classmethod
     def is_excluded(cls, path: str) -> bool:
         p = path.replace("\\", "/").removeprefix("./")
@@ -300,7 +303,7 @@ class StaticInitializer:
             d = d.replace("\\", "/").removeprefix("./").strip("/")
             if d and (p == d or p.startswith(d + "/")):
                 return True
-        return False
+        return match_exclude_glob(p, cls.exclude_glob)
 
     # docker 확인은 안함. Hacker 배선 시 추가. semaphore 는 이벤트 루프 밖에서 만들어도 됨
     @classmethod
@@ -359,6 +362,7 @@ class StaticInitializer:
         cls.log_currdir = None
         cls.reuse_codeql = False
         cls.exclude = ()
+        cls.exclude_glob = ()
         cls.language = None
         cls.routes_path = None
         cls.exec_network_none = False

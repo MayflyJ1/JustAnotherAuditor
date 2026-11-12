@@ -1,6 +1,7 @@
 # CodeQL 실행부. DB 생성부터 csv/sarif 산출까지
 # 산출물 이름은 db_build.parse_codeql() 가 읽는 고정 이름
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -25,7 +26,7 @@ OUTPUTS = [f"{q}.csv" for q in TABLE_QUERIES] + ["taintpaths.sarif"]
 # alert 당 SARIF 에 기록할 경로 상한. 작으면 경로가 잘린다
 DEFAULT_MAX_PATHS = 1000
 STDERR_TAIL = 20
-# --exclude 를 담는 code scanning 설정 파일. database create 가 paths-ignore 로 추출에서 제외
+# --exclude-dir, --exclude-file 을 담는 code scanning 설정 파일. database create 가 paths-ignore 로 추출에서 제외
 CODESCANNING_CONFIG = "codescanning-config.yml"
 # 산출물을 만든 언어 한 줄. 없으면 언어 분리 전 산출물이라 python
 LANGUAGE_FILE = "language"
@@ -53,9 +54,44 @@ def normalize_exclude(exclude: tuple[str, ...]) -> list[str]:
     return [d for d in paths if d]
 
 
-# paths-ignore 설정 파일을 out_dir 에 쓴다. exclude 가 비면 쓰지 않고 None
-def write_codescanning_config(out_dir: Path, exclude: tuple[str, ...]) -> Optional[Path]:
-    paths = normalize_exclude(exclude)
+# --exclude-file 패턴 정규화: 역슬래시, 앞의 ./ 와 / 제거. 빈 값은 버린다
+def normalize_exclude_glob(globs: tuple[str, ...]) -> list[str]:
+    pats = [g.replace("\\", "/").removeprefix("./").lstrip("/") for g in globs]
+    return [g for g in pats if g]
+
+
+# glob 하나를 정규식으로. CodeQL paths-ignore 와 같은 의미 (2026-11-12 javascript, python 추출로 확인):
+# 소스 루트 기준, * 는 경로 구성요소 하나 안, **/ 는 0 단계 이상의 디렉터리, 끝의 /** 와 ** 는 그 아래 전부.
+# ? [ ] 등 다른 글자는 와일드카드가 아니라 글자 그대로 (CodeQL 도 a/x?.ts 로 a/x1.ts 를 빼지 않았다)
+def _glob_regex(pattern: str) -> re.Pattern:
+    out, i = [], 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("".join(out))
+
+
+# path (소스 루트 기준) 또는 그 상위 디렉터리가 패턴 중 하나에 맞는지. 디렉터리에 맞는 패턴은 그 아래 전부를 뺀다
+def match_exclude_glob(path: str, globs: tuple[str, ...]) -> bool:
+    parts = path.replace("\\", "/").removeprefix("./").strip("/").split("/")
+    prefixes = ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
+    return any(_glob_regex(g).fullmatch(pre) for g in normalize_exclude_glob(globs) for pre in prefixes)
+
+
+# paths-ignore 설정 파일을 out_dir 에 쓴다 (디렉터리, glob 순). 둘 다 비면 쓰지 않고 None
+def write_codescanning_config(out_dir: Path, exclude: tuple[str, ...],
+                              exclude_glob: tuple[str, ...] = ()) -> Optional[Path]:
+    paths = normalize_exclude(exclude) + normalize_exclude_glob(exclude_glob)
     if not paths:
         return None
     cfg = out_dir / CODESCANNING_CONFIG
@@ -76,15 +112,15 @@ def available_languages() -> list[str]:
     return sorted(d.name for d in PACK_ROOT.iterdir() if (d / "qlpack.yml").is_file())
 
 
-# 대상의 코드 파일을 언어별로 세어 가장 많은 언어. exclude 디렉터리와 DETECT_SKIP_DIRS 는 뺀다
+# 대상의 코드 파일을 언어별로 세어 가장 많은 언어. exclude 디렉터리, exclude_glob 에 맞는 경로, DETECT_SKIP_DIRS 는 뺀다
 # 코드 파일이 없거나 2위가 1위의 DETECT_MAX_SECOND_RATIO 이상이거나 그 언어의 pack 이 없으면 ValueError
-def detect_language(target: Path, exclude: tuple[str, ...] = ()) -> str:
+def detect_language(target: Path, exclude: tuple[str, ...] = (), exclude_glob: tuple[str, ...] = ()) -> str:
     skip = [tuple(d.split("/")) for d in normalize_exclude(exclude)]
     counts = dict.fromkeys(LANGUAGE_SUFFIXES, 0)
     for f in target.rglob("*"):
         rel = f.relative_to(target).parts
         if (not f.is_file() or DETECT_SKIP_DIRS.intersection(rel[:-1])
-                or any(rel[:len(s)] == s for s in skip)):
+                or any(rel[:len(s)] == s for s in skip) or match_exclude_glob("/".join(rel), exclude_glob)):
             continue
         for lang, suffixes in LANGUAGE_SUFFIXES.items():
             if f.suffix in suffixes:
@@ -131,7 +167,8 @@ def prepare_pack(language: str, out_dir: Path, routes: Optional[Path] = None) ->
 
 def run_codeql(target: Path, out_dir: Path, language: str, ram: Optional[int] = None,
                max_paths: int = DEFAULT_MAX_PATHS, exclude: tuple[str, ...] = (),
-               progress: Optional[Callable[[str], None]] = None, routes: Optional[Path] = None) -> Path:
+               progress: Optional[Callable[[str], None]] = None, routes: Optional[Path] = None,
+               exclude_glob: tuple[str, ...] = ()) -> Path:
     n_queries = len(TABLE_QUERIES) + 1   # 표 쿼리 + taintpaths
 
     def step(text: str) -> None:
@@ -142,7 +179,7 @@ def run_codeql(target: Path, out_dir: Path, language: str, ram: Optional[int] = 
     pack = prepare_pack(language, out_dir, routes)
     db = out_dir / "db"
     ram_opt = [f"--ram={ram}"] if ram is not None else []
-    cfg = write_codescanning_config(out_dir, exclude)
+    cfg = write_codescanning_config(out_dir, exclude, exclude_glob)
     cfg_opt = [f"--codescanning-config={cfg}"] if cfg is not None else []
 
     step("installing query pack")

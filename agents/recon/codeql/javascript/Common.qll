@@ -9,7 +9,7 @@ import javascript
 /**
  * Holds if `f` is part of the analyzed code: inside the source root, not a
  * test file and not a type declaration file. Tests often sit next to the code
- * (`foo.test.ts`), so `--exclude DIR` cannot remove them.
+ * (`foo.test.ts`), so `--exclude-dir DIR` cannot remove them (`--exclude-file` patterns can).
  */
 predicate analyzed(File f) {
   exists(f.getRelativePath()) and

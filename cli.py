@@ -127,8 +127,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="codeql 메모리 MB (기본: codeql 기본값)")
     ap.add_argument("--max-paths", type=int, default=DEFAULT_MAX_PATHS,
                     help=f"taint alert 당 기록할 경로 상한 (기본: {DEFAULT_MAX_PATHS})")
-    ap.add_argument("--exclude", action="append", default=[], metavar="DIR",
-                    help="codeql 추출에서 제외할 target 기준 상대 디렉터리. 반복 지정 (예: --exclude test --exclude demo)")
+    ap.add_argument("--exclude-dir", action="append", default=[], metavar="DIR",
+                    help="codeql 추출에서 제외할 target 기준 상대 디렉터리. 반복 지정 (예: --exclude-dir test --exclude-dir demo)")
+    ap.add_argument("--exclude-file", action="append", default=[], metavar="PATTERN",
+                    help="codeql 추출에서 제외할 target 기준 glob 패턴. 반복 지정. ** 는 여러 디렉터리, * 는 한 구성요소"
+                         " 안, 다른 글자는 그대로. 디렉터리에 맞으면 그 아래 전부 (예: --exclude-file '**/*.test.ts'"
+                         " --exclude-file '**/__tests__')")
     ap.add_argument("--language", choices=available_languages(), default=None,
                     help="codeql 언어 (기본: 대상의 코드 파일 수로 자동 판별)")
     ap.add_argument("--routes", type=Path, default=None, metavar="FILE",
@@ -375,8 +379,8 @@ REPORT_ONLY_CONFLICTS = (("db", "--db"), ("out_dir", "--out-dir"), ("reuse_codeq
                          ("language", "--language"), ("routes", "--routes"),
                          ("skip_recon", "--skip-recon"), ("skip_lv2", "--skip-lv2"), ("skip_report", "--skip-report"))
 # --resume: 지도, recon, audit, 큐 적재에만 쓰이는 옵션 (조용히 무시하면 적용됐다고 착각할 수 있다)
-RESUME_CONFLICTS = (("db", "--db"), ("out_dir", "--out-dir"), ("reuse_codeql", "--reuse-codeql"), ("exclude", "--exclude"),
-                    ("language", "--language"), ("routes", "--routes"),
+RESUME_CONFLICTS = (("db", "--db"), ("out_dir", "--out-dir"), ("reuse_codeql", "--reuse-codeql"),
+                    ("exclude_dir", "--exclude-dir"), ("exclude_file", "--exclude-file"), ("language", "--language"), ("routes", "--routes"),
                     ("skip_recon", "--skip-recon"), ("skip_lv2", "--skip-lv2"),
                     ("extensive_defense_check", "--extensive-defense-check"), ("report_only", "--report-only"))
 
@@ -469,7 +473,8 @@ def main_run(args: argparse.Namespace) -> int:
                                   else PROJECT_ROOT / "results" / args.target.resolve().name)
     StaticInitializer.db_path = args.db   # None 이면 init_storage 가 run_dir/map.sqlite 로 정한다
     StaticInitializer.reuse_codeql = args.reuse_codeql
-    StaticInitializer.exclude = tuple(args.exclude)
+    StaticInitializer.exclude = tuple(args.exclude_dir)
+    StaticInitializer.exclude_glob = tuple(args.exclude_file)
     if args.routes is not None:
         if not args.routes.is_file() or args.routes.suffix != ".qll":
             Console.error(f"--routes must be an existing .qll file: {args.routes}")
@@ -477,7 +482,8 @@ def main_run(args: argparse.Namespace) -> int:
         StaticInitializer.routes_path = args.routes.resolve()
     if not resume and args.target.is_dir():   # 없는 대상은 init_target 이 오류
         try:
-            StaticInitializer.language = args.language or detect_language(args.target, StaticInitializer.exclude)
+            StaticInitializer.language = args.language or detect_language(args.target, StaticInitializer.exclude,
+                                                                        StaticInitializer.exclude_glob)
         except ValueError as e:
             Console.error(str(e))
             return 1
@@ -524,7 +530,7 @@ def main_run(args: argparse.Namespace) -> int:
         if not resume and not args.reuse_codeql:
             run_codeql(StaticInitializer.target_path, StaticInitializer.codeql_currdir, StaticInitializer.language,
                        ram=args.ram, max_paths=args.max_paths, exclude=StaticInitializer.exclude,
-                       routes=StaticInitializer.routes_path,
+                       routes=StaticInitializer.routes_path, exclude_glob=StaticInitializer.exclude_glob,
                        progress=lambda step: Console.status(f"{prefix}codeql {step}..."))
         if not resume:
             Console.status(prefix + "building map...")

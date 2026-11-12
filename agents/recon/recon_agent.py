@@ -4,7 +4,7 @@
 #   global: peers 그룹화 1회. 모든 단위가 끝난 뒤 (단위가 더한 entrypoint 와 핸들러별 방어를 참고)
 #   areas: detective 조사 단위가 맡을 공격면 영역 배정 1회 (--area-source recon). global 다음. run_areas_async
 # 쓰기 툴은 같은 행이 이미 있으면 새로 넣지 않고 기존 id 를 돌려준다 (동시에 도는 단위끼리 중복 방지)
-# --exclude 디렉터리는 codeql 추출에서 빠져 지도에 없다. 쓰기 툴도 그 경로를 받지 않는다
+# --exclude-dir 디렉터리와 --exclude-file 패턴에 맞는 파일은 codeql 추출에서 빠져 지도에 없다. 쓰기 툴도 그 경로를 받지 않는다
 import asyncio
 from collections import defaultdict
 from dataclasses import asdict, dataclass
@@ -40,7 +40,7 @@ LIST_MAX = 200   # 요약의 목록별 최대 행 수
 # 쓰기 툴 공통: path -> file_id, (path, line) -> function_id. 규칙은 db_build 와 같음
 def _file_id(path: str) -> int:
     if StaticInitializer.is_excluded(path):
-        raise ToolError(f"path is in an excluded directory: {path}")
+        raise ToolError(f"path is excluded (--exclude-dir or --exclude-file): {path}")
     try:
         return TblFiles.select(path).id
     except ValueError:

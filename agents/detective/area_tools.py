@@ -35,7 +35,7 @@ def select_area_paths(source: str) -> list[str]:
             for p in split_lines(paths)]
 
 
-# 대상 저장소의 코드 파일 (상대 경로). 숨김, 의존성, 빌드 디렉터리와 --exclude 제외
+# 대상 저장소의 코드 파일 (상대 경로). 숨김, 의존성, 빌드 디렉터리와 --exclude-dir, --exclude-file 제외
 def list_code_files() -> list[str]:
     root = StaticInitializer.target_path.resolve()
     out = []
@@ -73,7 +73,7 @@ def find_detective_area_gaps() -> list[str]:
     return _summarize_dirs([f for f in list_code_files() if not is_covered(f, paths)], "code files")
 
 
-# 영역 경로: 대상 안의 기존 파일이나 디렉터리, --exclude 밖. 정규화한 상대 경로 목록
+# 영역 경로: 대상 안의 기존 파일이나 디렉터리, --exclude-dir, --exclude-file 밖. 정규화한 상대 경로 목록
 def check_area_paths(paths: list[str]) -> list[str]:
     root = StaticInitializer.target_path.resolve()
     out = []
@@ -85,7 +85,7 @@ def check_area_paths(paths: list[str]) -> list[str]:
         if not p.is_relative_to(root) or not p.exists():
             raise ToolError(f"no such file or directory in the target: {raw}")
         if StaticInitializer.is_excluded(rel):
-            raise ToolError(f"path is in an excluded directory: {raw}")
+            raise ToolError(f"path is excluded (--exclude-dir or --exclude-file): {raw}")
         out.append(p.relative_to(root).as_posix())
     return sorted(set(out))
 
