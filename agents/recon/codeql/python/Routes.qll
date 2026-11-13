@@ -1,8 +1,9 @@
 /**
  * Default route model: HTTP route handlers found syntactically from decorators (FastAPI/Flask style)
  * and from class registrations (Flask-RESTful add_resource, Flask add_url_rule with as_view),
- * Flask add_url_rule with a function view, Django URL patterns (path, re_path, url) and DRF
- * router.register, whether or not CodeQL models the framework. Shared by entrypoints.ql and
+ * Flask add_url_rule with a function view, Django URL patterns (path, re_path, url; the view may be
+ * wrapped in calls such as `login_required(...)`, or be a class instance such as a django-formtools
+ * `FormPreview`) and DRF router.register, whether or not CodeQL models the framework. Shared by entrypoints.ql and
  * taintpaths.ql so both use the same definition of a route.
  *
  * Purely syntactic on purpose: false positives (e.g. `@cache.get`) are accepted,
@@ -47,7 +48,7 @@ predicate routeHandler(Function f, string method, string route) {
   or
   // Django `path("<route>", <view function>)`: function views, @api_view included
   exists(Call reg, Expr view |
-    djangoPath(reg, route, view) and
+    djangoView(reg, route, view) and
     refersToFunction(view, f) and
     method = "route"
   )
@@ -242,6 +243,29 @@ private predicate djangoPath(Call reg, string route, Expr view) {
 }
 
 /**
+ * Holds if `view` is the view of `reg` (see `djangoPath`) or an argument of a call wrapping it, followed through
+ * nested calls: `path("x", login_required(views.f))` gives the call and `views.f`. `as_view(...)` and `include(...)`
+ * calls are not opened.
+ */
+private predicate djangoView(Call reg, string route, Expr view) {
+  djangoPath(reg, route, view)
+  or
+  exists(Call wrap | djangoView(reg, route, wrap) |
+    not wrap.getFunc().(Attribute).getName() = "as_view" and
+    not [wrap.getFunc().(Name).getId(), wrap.getFunc().(Attribute).getName()] = "include" and
+    view = wrap.getAnArg()
+  )
+}
+
+/**
+ * Holds if an instance of class `c` is the view at the literal URL `route`: `path("<route>", C(...))`, wrapped or not
+ * (django-formtools `FormPreview(Form)`, whose `__call__` runs the instance's hooks for each request).
+ */
+private predicate djangoInstance(Class c, string route) {
+  exists(Call reg, Call inst | djangoView(reg, route, inst) and refersToClass(inst.getFunc(), c))
+}
+
+/**
  * Holds if class `c` is a Django/DRF view registered at the literal URL `route`:
  * `<router>.register("<prefix>", C)` (DRF, also `prefix=`, `viewset=`), or `path("<route>", C.as_view(...))`.
  * The literal prefix is required, so `admin.site.register(Model, ...)` is not a route.
@@ -257,7 +281,7 @@ private predicate djangoClass(Class c, string route) {
   )
   or
   exists(Call reg, Call asView, Attribute av |
-    djangoPath(reg, route, asView) and
+    djangoView(reg, route, asView) and
     av = asView.getFunc() and
     av.getName() = "as_view" and
     refersToClass(av.getObject(), c)
@@ -296,7 +320,8 @@ private predicate isDrfAction(Function f) {
 
 /**
  * Holds if `f` is an HTTP method defined directly in a registered Flask class (inherited methods are not followed),
- * or a view method of a Django/DRF view class or of its base classes in the source.
+ * a view method of a Django/DRF view class or of its base classes in the source, or any method but `__init__` of
+ * a class whose instance is a Django view (and of its base classes in the source).
  */
 predicate classRouteHandler(Function f, string method, string route) {
   exists(Class c |
@@ -312,6 +337,14 @@ predicate classRouteHandler(Function f, string method, string route) {
     f = a.getAMethod() and
     method = f.getName() and
     (method = djangoViewMethod() or isDrfAction(f))
+  )
+  or
+  exists(Class c, Class a |
+    djangoInstance(c, route) and
+    ancestorOrSelf(c, a) and
+    f = a.getAMethod() and
+    method = f.getName() and
+    method != "__init__"
   )
 }
 

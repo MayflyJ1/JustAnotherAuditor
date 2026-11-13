@@ -24,39 +24,59 @@ import javascript
  * literals of them, and `const` variables initialized with them (followed
  * recursively). A part that cannot be resolved stays as `${name}` (variable or
  * property name, `${?}` otherwise) so the gap is visible.
+ *
+ * Only computed for route path arguments and their parts (`pathPart`). Over every
+ * expression the concatenations multiply each iteration and fill the disk on a
+ * large codebase.
  */
 string pathText(Expr e) {
-  result = e.(StringLiteral).getValue()
-  or
-  result = pathText(e.(AddExpr).getLeftOperand()) + pathText(e.(AddExpr).getRightOperand())
-  or
-  exists(TemplateLiteral t | t = e |
-    t.getNumElement() = 0 and result = ""
+  pathPart(e) and
+  (
+    result = e.(StringLiteral).getValue()
     or
-    result = templatePrefix(t, t.getNumElement() - 1)
-  )
-  or
-  e instanceof ParExpr and result = pathText(e.(ParExpr).getExpression())
-  or
-  // `cond ? '' : '/:projectId/context'`: one row per branch
-  result = pathText(e.(ConditionalExpr).getABranch())
-  or
-  exists(VarAccess v | v = e |
-    result = pathText(constInit(v))
+    result = pathText(e.(AddExpr).getLeftOperand()) + pathText(e.(AddExpr).getRightOperand())
     or
-    not exists(constInit(v)) and result = "${" + v.getName() + "}"
+    exists(TemplateLiteral t | t = e |
+      t.getNumElement() = 0 and result = ""
+      or
+      result = templatePrefix(t, t.getNumElement() - 1)
+    )
+    or
+    e instanceof ParExpr and result = pathText(e.(ParExpr).getExpression())
+    or
+    // `cond ? '' : '/:projectId/context'`: one row per branch
+    result = pathText(e.(ConditionalExpr).getABranch())
+    or
+    exists(VarAccess v | v = e |
+      result = pathText(constInit(v))
+      or
+      not exists(constInit(v)) and result = "${" + v.getName() + "}"
+    )
+    or
+    result = "${" + e.(PropAccess).getPropertyName() + "}"
+    or
+    not e instanceof StringLiteral and
+    not e instanceof AddExpr and
+    not e instanceof TemplateLiteral and
+    not e instanceof ParExpr and
+    not e instanceof ConditionalExpr and
+    not e instanceof VarAccess and
+    not exists(e.(PropAccess).getPropertyName()) and
+    result = "${?}"
   )
+}
+
+/** Holds if `e` is the path argument of an Express route setup the library gives no path for, or a part of one. */
+private predicate pathPart(Expr e) {
+  exists(Express::RouteSetup s | not exists(s.getPath()) and e = s.getArgument(0).asExpr())
   or
-  result = "${" + e.(PropAccess).getPropertyName() + "}"
-  or
-  not e instanceof StringLiteral and
-  not e instanceof AddExpr and
-  not e instanceof TemplateLiteral and
-  not e instanceof ParExpr and
-  not e instanceof ConditionalExpr and
-  not e instanceof VarAccess and
-  not exists(e.(PropAccess).getPropertyName()) and
-  result = "${?}"
+  exists(Expr p | pathPart(p) |
+    e = p.(AddExpr).getAnOperand() or
+    e = p.(TemplateLiteral).getAnElement() or
+    e = p.(ParExpr).getExpression() or
+    e = p.(ConditionalExpr).getABranch() or
+    e = constInit(p)
+  )
 }
 
 /** Gets the initializer of the `const` variable `v` refers to, when it has exactly one declaration. */
