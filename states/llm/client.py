@@ -279,13 +279,13 @@ class LLMClient:
             history = list(messages)
             responses: list[LLMResponse] = []
             while True:
-                # 복사본 전달. history 는 아래에서 계속 늘어나므로 runner 의 요청 인자와 공유하면 안 된다
+                # 복사본 전달. history 는 아래에서 계속 늘어나므로 runner 의 요청 인자와 공유하면 안됨
                 runner = client.beta.messages.tool_runner(
                     messages=list(history), tools=tools, **cls._build_kwargs(profile, system, max_tokens))
                 last = None
                 it = iter(runner)
                 while True:
-                    # 다음 next() 가 API 요청을 하는 경우 (첫 요청 또는 직전 tool_use) 에만 상한, 예산 검사
+                    # 다음 next() 가 API 요청을 하는 경우 (첫 요청 또는 직전 tool_use) 에만 상한
                     if last is None or last.stop_reason == "tool_use":
                         if responses and len(responses) >= max_iterations:
                             return AgentResult(responses[-1], responses, len(responses), "max_iterations")

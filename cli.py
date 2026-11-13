@@ -468,6 +468,8 @@ def main_run(args: argparse.Namespace) -> int:
             Console.error(f"{bad[0]} cannot be used with --resume")
             return 1
 
+
+    # Init
     StaticInitializer.target_path = args.target
     StaticInitializer.out_root = (args.out_dir if args.out_dir is not None
                                   else PROJECT_ROOT / "results" / args.target.resolve().name)
@@ -546,7 +548,7 @@ def main_run(args: argparse.Namespace) -> int:
                    f"entrypoints, {format_count(count_rows('sinkable'))} sinks, "
                    f"{format_count(count_rows('taint_paths'))} taint paths", t)
 
-        # [2/5] recon. 단위 실패는 종료 코드에 반영하지 않는다 (recon_unit 로그에 기록)
+        # [2/5] recon
         prefix, t = phase_prefix(2, PHASES, "recon"), time.monotonic()
         if args.skip_recon or resume:
             Console.line(prefix + ("skipped (resume)" if resume else "skipped"))
@@ -554,7 +556,7 @@ def main_run(args: argparse.Namespace) -> int:
             stage = "recon"
             results = asyncio.run(run_with_status(ReconAgent.run_async(AgentOrchestrator.WORKERS["recon"]),
                                                   render_recon, prefix, t))
-            # 영역 배정: recon 단위 다음 (단위가 더한 entrypoint 까지 보고). --area-source 로 만드는 쪽을 고른다
+            # 영역 배정
             Console.status(prefix + f"areas ({args.area_source})...")
             areas = (ReconAgent.run_areas_async() if args.area_source == "recon" else DetectiveAgent.run_plan_async())
             results.append(asyncio.run(areas))
@@ -568,7 +570,7 @@ def main_run(args: argparse.Namespace) -> int:
                        f"+{count_rows('taint_paths', "WHERE source = 'llm'")} taint paths, "
                        f"{count_rows('area', f"WHERE source = '{args.area_source}'")} areas ({args.area_source})", t)
 
-        # [3/5] audit: recon 다음, 라우트 핸들러별 통제 사실. --skip-recon 이면 함께 건너뛴다
+        # [3/5] audit: --skip-recon 이면 함께 skip
         prefix, t = phase_prefix(3, PHASES, "audit"), time.monotonic()
         if args.skip_recon or (resume and not args.reaudit):
             Console.line(prefix + ("skipped (resume)" if resume else "skipped"))

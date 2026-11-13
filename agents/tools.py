@@ -57,7 +57,7 @@ class LoggedTool(BetaFunctionTool):
         return out
 
 
-# 비동기 tool_runner 용 (Lv2). 기록 방식은 LoggedTool 과 같다
+# 비동기 tool_runner 용 (Lv2). 기록 방식은 LoggedTool과 동일
 class LoggedAsyncTool(BetaAsyncFunctionTool):
     async def call(self, input: object):
         entry = {"tool": self.name, "task_key": CURRENT_TASK_KEY.get(), "input": input}
