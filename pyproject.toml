@@ -5,19 +5,27 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "just-another-auditor"
 version = "0.1.0"
-description = "Multi-agent vulnerability research pipeline for Python repositories"
+description = "Multi-agent vulnerability research pipeline for Python and JavaScript repositories"
+readme = "README.md"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.14"
-dynamic = ["dependencies"]
+# 코드가 직접 import 하는 것만. 개발 환경의 고정 버전은 requirements.txt
+dependencies = [
+    "anthropic>=1.11.0,<2",
+    "python-dotenv>=1.2.4",
+    "PyYAML>=6.0.3",
+]
+
+[project.urls]
+Repository = "https://github.com/MayflyJ1/JustAnotherAuditor"
 
 [project.scripts]
-jaa = "cli:main"
-
-[tool.setuptools]
-py-modules = ["cli"]
+jaa = "jaa.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["agents*", "states*"]
+include = ["jaa*"]
 
-[tool.setuptools.dynamic]
-dependencies = {file = ["requirements.txt"]}
+# 프롬프트, CodeQL 쿼리 pack, skills, 기본 models.yaml
+[tool.setuptools.package-data]
+"*" = ["*.md", "*.ql", "*.qll", "*.yml", "*.yaml"]
