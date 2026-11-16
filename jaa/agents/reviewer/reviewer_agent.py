@@ -194,11 +194,9 @@ class ReviewerAgent:
         if LogStore.root is None or TblQueue.select(unit.queue_id).attempts == 0:
             return ""
         attempts, tools = [], []
-        for f in sorted(LogStore.root.glob("*.json")):
-            kind = f.stem.split("_", 1)[1]
-            if kind not in ("tool", "reviewer_unit"):
-                continue
-            e = json.loads(f.read_text(encoding="utf-8"))
+        records = sorted([("tool", e) for e in LogStore.read("tool")]
+                         + [("reviewer_unit", e) for e in LogStore.read("reviewer_unit")], key=lambda r: r[1]["seq"])
+        for kind, e in records:
             if kind == "tool" and e.get("task_key") == unit.key:
                 tools.append(e)
             elif kind == "reviewer_unit" and e.get("key") == unit.key:

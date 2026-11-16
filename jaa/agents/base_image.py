@@ -163,8 +163,7 @@ class BaseImageManager:
         if cls.root is None or LogStore.root is None:
             return None
         groups: dict[str, list[float]] = {"base": [], "other": []}
-        for f in sorted(LogStore.root.glob("*_exec.json")):
-            e = json.loads(f.read_text(encoding="utf-8"))
+        for e in LogStore.read("exec"):
             if e.get("step") != "build" or "base_build" in e or e.get("exit_code") is None:
                 continue
             groups["base" if cls.is_base_image(e.get("from")) else "other"].append(e["seconds"])

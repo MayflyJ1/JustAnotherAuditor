@@ -1,5 +1,5 @@
 # raw 데이터 적재 전역 클래스. 초기화는 StaticInitializer 에서만
-# put 1회 = json 파일 1개. run 당 수백 회 put 이 일어나는 배포 단계에서는 형식 재검토 필요
+# kind 마다 <kind>.jsonl 파일 하나에 put 1회 = 한 줄. 줄마다 seq (실행 안 전체 순번) 를 넣어 kind 사이 순서를 기록
 import json
 from pathlib import Path
 from typing import Optional
@@ -32,22 +32,32 @@ class LogStore:
             raise LogStoreNotInitializedError()
         return cls.root
 
-    # 반환: root 기준 상대 경로 (get() 에 그대로 사용)
-    # 직렬화 안 되는 값도 str 로 바꿔 기록. raw 로그는 빠짐없이 남아야 한다
+    # raw log 남기는 함수
+    # 반환: ref "<kind>.jsonl#<seq>" (get() 에 그대로 사용)
     @classmethod
     def put(cls, obj: dict, kind: str = "raw") -> str:
         root = cls._require()
         cls.seq += 1
-        name = f"{cls.seq:06d}_{kind}.json"
-        # "x": 기존 파일 덮어쓰기 금지
-        with (root / name).open("x", encoding="utf-8") as f:
-            json.dump(obj, f, ensure_ascii=False, indent=2, default=str)
-        return name
+        line = json.dumps({"seq": cls.seq, **obj}, ensure_ascii=False, default=str)
+        with (root / f"{kind}.jsonl").open("a", encoding="utf-8") as f:
+            f.write(line + "\n")
+        return f"{kind}.jsonl#{cls.seq}"
+
+    # kind 의 레코드 전부, seq 순. 파일이 없으면 []
+    @classmethod
+    def read(cls, kind: str) -> list[dict]:
+        p = cls._require() / f"{kind}.jsonl"
+        if not p.is_file():
+            return []
+        with p.open(encoding="utf-8") as f:
+            return [json.loads(line) for line in f if line.strip()]
 
     @classmethod
     def get(cls, ref: str) -> dict:
-        root = cls._require()
-        p = (root / ref).resolve()
-        if not p.is_relative_to(root):
-            raise ValueError(f"ref outside log root: {ref}")
-        return json.loads(p.read_text(encoding="utf-8"))
+        name, sep, seq = ref.partition("#")
+        if not sep or not name.endswith(".jsonl") or "/" in name or "\\" in name:
+            raise ValueError(f"bad log ref: {ref}")
+        for rec in cls.read(name.removesuffix(".jsonl")):
+            if str(rec["seq"]) == seq:
+                return rec
+        raise KeyError(f"log ref not found: {ref}")
