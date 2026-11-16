@@ -115,87 +115,119 @@ def apply_tuning(args: argparse.Namespace):
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(prog="jaa")
-    ap.add_argument("--target", required=True, type=Path,
-                    help="분석 대상 저장소 디렉터리")
-    ap.add_argument("--out-dir", type=Path, default=None,
-                    help="산출물 루트. 실행마다 <UTC>/ 아래 map.sqlite, codeql, logs, poc (기본: 현재 디렉터리의 results/<target 이름>)")
-    ap.add_argument("--db", type=Path, default=None,
-                    help="sqlite 파일 경로 (기본: <out-dir>/<UTC>/map.sqlite. 실행마다 결과의 일부로 남는다)")
-    ap.add_argument("--models", type=Path, default=PACKAGE_ROOT / "config" / "models.yaml",
-                    help="LLM 프로파일, 예산 설정 (기본: 패키지에 든 jaa/config/models.yaml)")
-    ap.add_argument("--ram", type=int, default=None,
-                    help="codeql 메모리 MB (기본: codeql 기본값)")
-    ap.add_argument("--max-paths", type=int, default=DEFAULT_MAX_PATHS,
-                    help=f"taint alert 당 기록할 경로 상한 (기본: {DEFAULT_MAX_PATHS})")
-    ap.add_argument("--exclude-dir", action="append", default=[], metavar="DIR",
-                    help="codeql 추출에서 제외할 target 기준 상대 디렉터리. 반복 지정 (예: --exclude-dir test --exclude-dir demo)")
-    ap.add_argument("--exclude-file", action="append", default=[], metavar="PATTERN",
-                    help="codeql 추출에서 제외할 target 기준 glob 패턴. 반복 지정. ** 는 여러 디렉터리, * 는 한 구성요소"
-                         " 안, 다른 글자는 그대로. 디렉터리에 맞으면 그 아래 전부 (예: --exclude-file '**/*.test.ts'"
-                         " --exclude-file '**/__tests__')")
-    ap.add_argument("--language", choices=available_languages(), default=None,
-                    help="codeql 언어 (기본: 대상의 코드 파일 수로 자동 판별)")
-    ap.add_argument("--routes", type=Path, default=None, metavar="FILE",
-                    help="pack 의 기본 Routes.qll 대신 쓸 route 모델 .qll. routeHandler, routeParameter 를 정의하고,"
-                         " import DefaultRoutes as D 로 기본 모델을 확장할 수 있다")
-    ap.add_argument("--reuse-codeql", action="store_true",
-                    help="codeql 실행 없이 <out-dir> 의 가장 최근 산출물로 db 구축")
-    ap.add_argument("--skip-recon", action="store_true",
-                    help="LLM 재검수(recon) 와 통제 감사(audit) 생략. codeql, db 구축까지만")
-    ap.add_argument("--exec-network-none", action="store_true",
-                    help="PoC 실행 (docker run) 단계의 네트워크 차단. build 단계는 허용")
-    ap.add_argument("--docker-concurrency", type=positive_int, default=None, metavar="N",
-                    help=f"PoC 실행 (docker build + run) 동시 개수 (기본: {SANDBOX_CONCURRENCY})")
-    ap.add_argument("--security-policy", action="append", default=[], type=Path, metavar="PATH",
-                    help="보안 정책 문서 (md, txt, html 원문). 반복 지정. 없으면 대상 루트, docs/, .github/ 의 SECURITY* 탐색")
-    ap.add_argument("--area-source", choices=("recon", "detective"), default="detective",
-                    help="detective 조사 단위가 맡을 공격면 영역을 만드는 쪽. recon: recon 영역 배정 단위 (지도 기준), "
-                         "detective: detective 계획 세션 (지도 없이). recon 단계 끝에 실행 (기본: detective. romm 비교에서 커버리지 동률, "
-                         "touch_points 가 더 많고 구체적)")
-    ap.add_argument("--skip-lv2", action="store_true",
-                    help="Lv2 에이전트 실행 생략. identifier 큐 적재까지만")
-    ap.add_argument("--skip-poc", action="store_true",
-                    help="hacking 단계에서 Identifier, Detective 만 돌리고 PoC 제작 (Hacker, Reviewer) 과 report 단계를 건너뛴다. "
-                         "가설은 hacker 큐에 pending 으로 남아 나중에 --resume 으로 PoC 를 이어간다")
-    ap.add_argument("--skip-report", action="store_true",
-                    help="Reporter (root cause 묶기, 리포트 초안) 생략. Reviewer 판정까지만")
-    ap.add_argument("--report-lang", default="English", metavar="LANG",
-                    help="리포트 언어. 자유 문자열 그대로 Reporter 에 전달 (기본: English)")
-    ap.add_argument("--report-only", type=Path, default=None, metavar="RUN_DIR",
-                    help="지난 실행 디렉터리 (results/<target>/<UTC>) 의 map.sqlite 와 poc 로 Reporter 만 다시 실행")
-    ap.add_argument("--resume", type=Path, default=None, metavar="RUN_DIR",
-                    help="Lv2 에서 멈춘 실행 디렉터리 (results/<target>/<UTC>) 를 이어서 실행. 지도, recon, audit 은 다시 하지 않는다")
-    ap.add_argument("--detective", action="store_true",
-                    help="--resume 과 함께: 지난 실행에 detective 조사 단위를 추가 (영역이 없으면 --area-source 로 먼저 만든다). "
-                         "조사가 끝나면 체인 단계가 이어진다")
-    ap.add_argument("--chain", action="store_true",
-                    help="--resume 과 함께: 지난 실행의 결과 (PoC 가 성공한 가설) 로 체인 단계만 실행. 시드는 --area-source "
-                         "출처의 영역으로 나눈다 (없으면 먼저 만든다)")
-    ap.add_argument("--reaudit", action="store_true",
-                    help="--resume 과 함께: control 기록이 빠진 audit 단위만 다시 감사하고 새 control 을 identifier 큐에 추가 "
-                         "(크레딧 부족 등으로 audit 단위가 실패한 run)")
-    ap.add_argument("--workers", action="append", default=[], type=agent_count(WORKER_AGENTS), metavar="AGENT=N",
-                    help=f"에이전트별 동시 대화 수. 반복 지정 (기본: {AgentOrchestrator.WORKERS})")
-    ap.add_argument("--max-iterations", action="append", default=[], type=agent_count(ITERATION_AGENTS),
-                    metavar="AGENT=N", help=f"대화 1회의 요청 상한 ({', '.join(ITERATION_AGENTS)}). 반복 지정 "
-                    f"(기본: hacker {HackerAgent.MAX_ITERATIONS}, reviewer {ReviewerAgent.MAX_ITERATIONS}, "
-                    f"reporter {ReporterAgent.MAX_ITERATIONS})")
-    ap.add_argument("--max-tokens", type=positive_int, default=None, metavar="N",
-                    help=f"응답 1회의 출력 토큰 상한, 모든 에이전트 (기본: {HackerAgent.MAX_TOKENS})")
-    ap.add_argument("--container-memory", type=memory_size, default=None, metavar="SIZE",
-                    help=f"PoC 컨테이너별 메모리 상한, docker --memory 형식 (기본: {sandbox_mod.MEMORY})")
-    ap.add_argument("--container-cpus", type=positive_float, default=None, metavar="N",
-                    help=f"PoC 컨테이너별 CPU 상한 (기본: {sandbox_mod.CPUS})")
-    ap.add_argument("--max-poc-file-bytes", type=positive_int, default=None, metavar="N",
-                    help=f"write_poc_file 파일당 크기 상한 (기본: {hacker_mod.MAX_POC_FILE_BYTES})")
-    ap.add_argument("--max-failed-hacker", type=positive_int, default=None, metavar="N",
-                    help=f"계보당 Hacker 쪽 실패 상한. 도달하면 abandoned (기본: {QueueManager.MAX_FAILED_HACKER})")
-    ap.add_argument("--max-failed-identifier", type=positive_int, default=None, metavar="N",
-                    help=f"계보당 Identifier 쪽 실패 상한 (기본: {QueueManager.MAX_FAILED_IDENTIFIER})")
-    ap.add_argument("--verbose", action="store_true",
-                    help="상세 출력: 절대 경로, db 구축 통계, 에이전트별 단위 수와 실패 목록 (task key, stop_reason)")
-    ap.add_argument("--extensive-defense-check", action="store_true",
-                    help="site 가 없는 name_heuristic 방어까지 identifier 큐에 적재")
+
+    io = ap.add_argument_group("I/O")
+    io.add_argument("--target", required=True, type=Path,
+                    help="repository directory to analyze")
+    io.add_argument("--out-dir", type=Path, default=None,
+                    help="output root. Each run writes map.sqlite, codeql, logs and poc under <UTC>/ "
+                         "(default: results/<target name> in the current directory)")
+    io.add_argument("--db", type=Path, default=None,
+                    help="sqlite file path (default: <out-dir>/<UTC>/map.sqlite, kept as part of each run's output)")
+    io.add_argument("--report-lang", default="English", metavar="LANG",
+                    help="report language, passed to the Reporter as given (default: English)")
+    io.add_argument("--verbose", action="store_true",
+                    help="detailed output: absolute paths, db build statistics, unit counts and failures per agent "
+                         "(task key, stop_reason)")
+
+    conf = ap.add_argument_group("config files")
+    conf.add_argument("--models", type=Path, default=PACKAGE_ROOT / "config" / "models.yaml",
+                      help="LLM profiles and budget settings (default: the packaged jaa/config/models.yaml)")
+    conf.add_argument("--env-file", type=Path, default=None, metavar="PATH",
+                      help=".env file to read environment variables such as API keys from. Variables already set "
+                           "are not overwritten (default: the first .env found from the current directory upward)")
+
+    mode = ap.add_argument_group("run modes")
+    mode.add_argument("--resume", type=Path, default=None, metavar="RUN_DIR",
+                      help="continue a run directory (results/<target>/<UTC>) that stopped in Lv2. "
+                           "The map, recon and audit are not run again")
+    mode.add_argument("--report-only", type=Path, default=None, metavar="RUN_DIR",
+                      help="rerun only the Reporter on the map.sqlite and poc of a previous run directory "
+                           "(results/<target>/<UTC>)")
+    mode.add_argument("--reaudit", action="store_true",
+                      help="with --resume: audit again only the units missing control records and add the new controls "
+                           "to the identifier queue (for runs whose audit units failed, e.g. out of credit)")
+    mode.add_argument("--detective", action="store_true",
+                      help="with --resume: add detective investigation units to a previous run (areas are made first "
+                           "with --area-source if there are none). The chain stage follows the investigation")
+    mode.add_argument("--chain", action="store_true",
+                      help="with --resume: run only the chain stage on a previous run's results (hypotheses confirmed "
+                           "by PoC). Seeds are split by the areas of --area-source (made first if there are none)")
+    mode.add_argument("--reuse-codeql", action="store_true",
+                      help="build the db from the latest codeql output in <out-dir> without running codeql")
+
+    skip = ap.add_argument_group("skip", "combinations that leave a later stage without input stop before the run")
+    skip.add_argument("--skip-recon", action="store_true",
+                      help="skip Recon (LLM map enrichment, recon area assignment). "
+                           "With --area-source recon, --skip-detective is also required")
+    skip.add_argument("--skip-auditor", action="store_true",
+                      help="skip the Auditor (per-handler control records). No control items reach the identifier queue")
+    skip.add_argument("--skip-identifier", action="store_true",
+                      help="skip the Identifier (map-based hypotheses). Its queue is still loaded so --resume can continue it")
+    skip.add_argument("--skip-detective", action="store_true",
+                      help="skip the Detective (area planning, investigation without the map). Requires --skip-chain")
+    skip.add_argument("--skip-hacker", action="store_true",
+                      help="skip the Hacker (PoC writing). Hypotheses stay pending in the hacker queue for --resume. "
+                           "Requires --skip-reviewer and --skip-chain")
+    skip.add_argument("--skip-reviewer", action="store_true",
+                      help="skip the Reviewer (PoC verdicts). Requires --skip-reporter and --skip-chain")
+    skip.add_argument("--skip-reporter", action="store_true",
+                      help="skip the Reporter (root cause grouping, report drafts). Stops after Reviewer verdicts")
+    skip.add_argument("--skip-chain", action="store_true",
+                      help="skip the chain stage (the Detective links PoC-confirmed hypotheses into larger impact)")
+
+    scope = ap.add_argument_group("analysis scope")
+    scope.add_argument("--language", choices=available_languages(), default=None,
+                       help="codeql language (default: detected from the target's code file counts)")
+    scope.add_argument("--routes", type=Path, default=None, metavar="FILE",
+                       help="route model .qll to use instead of the pack's default Routes.qll. It defines routeHandler "
+                            "and routeParameter, and can extend the default model with import DefaultRoutes as D")
+    scope.add_argument("--exclude-dir", action="append", default=[], metavar="DIR",
+                       help="directory relative to the target to exclude from codeql extraction. Repeatable "
+                            "(e.g. --exclude-dir test --exclude-dir demo)")
+    scope.add_argument("--exclude-file", action="append", default=[], metavar="PATTERN",
+                       help="glob pattern relative to the target to exclude from codeql extraction. Repeatable. ** matches "
+                            "several directories, * stays within one component, other characters match literally. A "
+                            "matching directory excludes everything under it (e.g. --exclude-file '**/*.test.ts' "
+                            "--exclude-file '**/__tests__')")
+    scope.add_argument("--max-paths", type=int, default=DEFAULT_MAX_PATHS,
+                       help=f"maximum paths recorded per taint alert (default: {DEFAULT_MAX_PATHS})")
+    scope.add_argument("--security-policy", action="append", default=[], type=Path, metavar="PATH",
+                       help="security policy document (md, txt or html source). Repeatable. If none is given, SECURITY* "
+                            "is searched in the target root, docs/ and .github/")
+    scope.add_argument("--extensive-defense-check", action="store_true",
+                       help="also load name_heuristic defenses without sites into the identifier queue")
+    scope.add_argument("--area-source", choices=("recon", "detective"), default="detective",
+                       help="what makes the attack surface areas for detective investigation units. recon: the recon "
+                            "area assignment unit (from the map), detective: the detective planning session (without "
+                            "the map). Runs at the end of the recon phase (default: detective)")
+
+    limit = ap.add_argument_group("run limits")
+    limit.add_argument("--ram", type=int, default=None,
+                       help="codeql memory in MB (default: codeql's default)")
+    limit.add_argument("--workers", action="append", default=[], type=agent_count(WORKER_AGENTS), metavar="AGENT=N",
+                       help=f"concurrent conversations per agent. Repeatable (default: {AgentOrchestrator.WORKERS})")
+    limit.add_argument("--max-iterations", action="append", default=[], type=agent_count(ITERATION_AGENTS),
+                       metavar="AGENT=N", help=f"request limit per conversation ({', '.join(ITERATION_AGENTS)}). Repeatable "
+                       f"(default: hacker {HackerAgent.MAX_ITERATIONS}, reviewer {ReviewerAgent.MAX_ITERATIONS}, "
+                       f"reporter {ReporterAgent.MAX_ITERATIONS})")
+    limit.add_argument("--max-tokens", type=positive_int, default=None, metavar="N",
+                       help=f"output token limit per response, all agents (default: {HackerAgent.MAX_TOKENS})")
+    limit.add_argument("--max-failed-hacker", type=positive_int, default=None, metavar="N",
+                       help=f"Hacker-side failure limit per lineage; reaching it abandons the hypothesis "
+                            f"(default: {QueueManager.MAX_FAILED_HACKER})")
+    limit.add_argument("--max-failed-identifier", type=positive_int, default=None, metavar="N",
+                       help=f"Identifier-side failure limit per lineage (default: {QueueManager.MAX_FAILED_IDENTIFIER})")
+    limit.add_argument("--exec-network-none", action="store_true",
+                       help="block the network in the PoC run step (docker run). The build step keeps network access")
+    limit.add_argument("--docker-concurrency", type=positive_int, default=None, metavar="N",
+                       help=f"concurrent PoC executions (docker build + run) (default: {SANDBOX_CONCURRENCY})")
+    limit.add_argument("--container-memory", type=memory_size, default=None, metavar="SIZE",
+                       help=f"memory limit per PoC container, in docker --memory format (default: {sandbox_mod.MEMORY})")
+    limit.add_argument("--container-cpus", type=positive_float, default=None, metavar="N",
+                       help=f"CPU limit per PoC container (default: {sandbox_mod.CPUS})")
+    limit.add_argument("--max-poc-file-bytes", type=positive_int, default=None, metavar="N",
+                       help=f"size limit per file for write_poc_file (default: {hacker_mod.MAX_POC_FILE_BYTES})")
     return ap.parse_args(argv)
 
 
@@ -378,13 +410,14 @@ def print_summary(started: float, attempts: list, hacking: bool, reported: bool)
         Console.line(f"report index  {show_path(index)}")
 
 
+SKIP_STAGES = ("recon", "auditor", "identifier", "detective", "hacker", "reviewer", "reporter", "chain")
 REPORT_ONLY_CONFLICTS = (("db", "--db"), ("out_dir", "--out-dir"), ("reuse_codeql", "--reuse-codeql"),
                          ("language", "--language"), ("routes", "--routes"),
-                         ("skip_recon", "--skip-recon"), ("skip_lv2", "--skip-lv2"), ("skip_report", "--skip-report"))
+                         *((f"skip_{a}", f"--skip-{a}") for a in SKIP_STAGES))
 # --resume: 지도, recon, audit, 큐 적재에만 쓰이는 옵션 (조용히 무시하면 적용됐다고 착각할 수 있다)
 RESUME_CONFLICTS = (("db", "--db"), ("out_dir", "--out-dir"), ("reuse_codeql", "--reuse-codeql"),
                     ("exclude_dir", "--exclude-dir"), ("exclude_file", "--exclude-file"), ("language", "--language"), ("routes", "--routes"),
-                    ("skip_recon", "--skip-recon"), ("skip_lv2", "--skip-lv2"),
+                    ("skip_recon", "--skip-recon"), ("skip_auditor", "--skip-auditor"),
                     ("extensive_defense_check", "--extensive-defense-check"), ("report_only", "--report-only"))
 
 
@@ -397,6 +430,7 @@ def main_report_only(args: argparse.Namespace) -> int:
     started = time.monotonic()
     StaticInitializer.target_path = args.target
     StaticInitializer.models_path = args.models
+    StaticInitializer.env_file = args.env_file
     StaticInitializer.security_policy_paths = tuple(args.security_policy)
     StaticInitializer.report_lang = args.report_lang
     restore_logging = lambda: None
@@ -450,6 +484,30 @@ def add_detective_stage(args: argparse.Namespace) -> list:
     return results
 
 
+# --skip-<agent> 조합 검사. 켠 단계의 입력을 만드는 단계를 껐으면 오류 문장, 문제가 없으면 None
+def check_skips(args: argparse.Namespace) -> str | None:
+    off = {a for a in SKIP_STAGES if getattr(args, f"skip_{a}")}
+    if "hacker" in off and "reviewer" not in off:
+        return "--skip-hacker requires --skip-reviewer (Reviewer only judges Hacker PoCs)"
+    if "reviewer" in off and "reporter" not in off:
+        return "--skip-reviewer requires --skip-reporter (Reporter only reports findings Reviewer confirmed)"
+    for a in ("detective", "hacker", "reviewer"):
+        if a in off and "chain" not in off:
+            return (f"--skip-{a} requires --skip-chain (the chain stage runs in Detective on hypotheses tested by "
+                    f"Hacker and Reviewer)")
+    if {"identifier", "detective"} <= off and "hacker" not in off:
+        return "--skip-identifier and --skip-detective leave Hacker no hypotheses; add --skip-hacker"
+    if args.area_source == "recon" and "recon" in off and "detective" not in off:
+        return "--area-source recon requires Recon; drop --skip-recon, use --area-source detective, or add --skip-detective"
+    if args.detective and "detective" in off:
+        return "--detective cannot be used with --skip-detective"
+    if args.chain and "chain" in off:
+        return "--chain cannot be used with --skip-chain"
+    if args.reaudit and "identifier" in off:
+        return "--reaudit adds control items for Identifier; it cannot be used with --skip-identifier"
+    return None
+
+
 def main_run(args: argparse.Namespace) -> int:
     resume = args.resume is not None
     if args.reaudit and not resume:
@@ -462,19 +520,20 @@ def main_run(args: argparse.Namespace) -> int:
     if args.detective and args.chain:
         Console.error("--detective already runs the chain stage after the investigation; use one of them")
         return 1
-    if args.skip_poc and (args.skip_lv2 or args.chain):
-        Console.error(f"--skip-poc cannot be used with {'--skip-lv2' if args.skip_lv2 else '--chain'}"
-                      + ("" if args.skip_lv2 else " (chain parts come from PoC results)"))
-        return 1
-    if (args.detective or args.chain) and args.skip_lv2:
-        Console.error("--detective and --chain run in the hacking phase; they cannot be used with --skip-lv2")
-        return 1
     if resume:
         bad = [flag for attr, flag in RESUME_CONFLICTS if getattr(args, attr) not in (None, False, [])]
         if bad:
             Console.error(f"{bad[0]} cannot be used with --resume")
             return 1
-
+    error = check_skips(args)
+    if error:
+        Console.error(error)
+        return 1
+    # Lv2 에서 돌릴 에이전트, recon 단계의 일 (recon 단위, 영역 배정. 영역은 detective 조사만 쓴다)
+    lv2 = tuple(a for a in AgentOrchestrator.AGENTS if not getattr(args, f"skip_{a}"))
+    run_recon = not resume and not args.skip_recon
+    run_areas = not resume and not args.skip_detective
+    run_audit = (not resume and not args.skip_auditor) or args.reaudit
 
     # Init
     StaticInitializer.target_path = args.target
@@ -499,6 +558,7 @@ def main_run(args: argparse.Namespace) -> int:
     StaticInitializer.exec_network_none = args.exec_network_none
     StaticInitializer.docker_concurrency = args.docker_concurrency
     StaticInitializer.models_path = args.models
+    StaticInitializer.env_file = args.env_file
     StaticInitializer.security_policy_paths = tuple(args.security_policy)
     StaticInitializer.report_lang = args.report_lang
     started = time.monotonic()
@@ -517,22 +577,23 @@ def main_run(args: argparse.Namespace) -> int:
 
         # 사전 키 누락 검사
         # 키 누락은 codeql 오래걸리니까 그 전에 실패시키기
-        if not args.skip_recon and not resume:
-            LLMClient.get_profile(ReconAgent.NODE).read_api_key()
-            LLMClient.get_profile(AuditorAgent.NODE).read_api_key()
-            if args.area_source == "detective":
-                LLMClient.get_profile(DetectiveAgent.NODE).read_api_key()
-        if args.reaudit:
-            LLMClient.get_profile(AuditorAgent.NODE).read_api_key()
-        if (args.detective or args.chain) and args.area_source == "recon":
-            LLMClient.get_profile(ReconAgent.NODE).read_api_key()
-        if not args.skip_lv2:
-            for node in (IdentifierAgent.NODE, DetectiveAgent.NODE) + (() if args.skip_poc else (HackerAgent.NODE, ReviewerAgent.NODE)):
-                LLMClient.get_profile(node).read_api_key()
-            if not args.skip_report and not args.skip_poc:
-                LLMClient.get_profile(ReporterAgent.NODE).read_api_key()
-            if not args.skip_poc and not Sandbox.is_docker_running():
-                raise InitializeFailedError("docker daemon not running")
+        nodes = {"recon": ReconAgent.NODE, "auditor": AuditorAgent.NODE, "identifier": IdentifierAgent.NODE,
+                 "detective": DetectiveAgent.NODE, "hacker": HackerAgent.NODE, "reviewer": ReviewerAgent.NODE,
+                 "reporter": ReporterAgent.NODE}
+        need = set(lv2)
+        if run_recon:
+            need.add("recon")
+        if run_areas or args.detective or args.chain:
+            need.add("recon" if args.area_source == "recon" else "detective")
+        if run_audit:
+            need.add("auditor")
+        if not args.skip_reporter:
+            need.add("reporter")
+        for a in SKIP_STAGES[:-1]:   # chain 은 detective 키
+            if a in need:
+                LLMClient.get_profile(nodes[a]).read_api_key()
+        if {"hacker", "reviewer"} & need and not Sandbox.is_docker_running():
+            raise InitializeFailedError("docker daemon not running")
 
         # [1/5] map: codeql (단계마다 상태 줄 갱신), db 구축. db 통계는 --verbose
         prefix, t = phase_prefix(1, PHASES, "map"), time.monotonic()
@@ -557,29 +618,37 @@ def main_run(args: argparse.Namespace) -> int:
 
         # [2/5] recon
         prefix, t = phase_prefix(2, PHASES, "recon"), time.monotonic()
-        if args.skip_recon or resume:
+        if not (run_recon or run_areas):
             Console.line(prefix + ("skipped (resume)" if resume else "skipped"))
         else:
             stage = "recon"
-            results = asyncio.run(run_with_status(ReconAgent.run_async(AgentOrchestrator.WORKERS["recon"]),
-                                                  render_recon, prefix, t))
-            # 영역 배정
-            Console.status(prefix + f"areas ({args.area_source})...")
-            areas = (ReconAgent.run_areas_async() if args.area_source == "recon" else DetectiveAgent.run_plan_async())
-            results.append(asyncio.run(areas))
+            results = []
+            if run_recon:
+                results += asyncio.run(run_with_status(ReconAgent.run_async(AgentOrchestrator.WORKERS["recon"]),
+                                                       render_recon, prefix, t))
+            # 영역 배정: detective 조사 단위가 맡을 영역. --skip-detective 면 쓰는 곳이 없어 만들지 않는다
+            if run_areas:
+                Console.status(prefix + f"areas ({args.area_source})...")
+                areas = (ReconAgent.run_areas_async() if args.area_source == "recon" else DetectiveAgent.run_plan_async())
+                results.append(asyncio.run(areas))
             attempts += results
             failed = [r for r in results if r.status != "ok"]
             Console.detail(f"recon:  {len(results)} units, ok {len(results) - len(failed)}, failed {len(failed)}")
             for r in failed:
                 Console.detail(f"  failed {r.key}: {r.stop_reason} {r.error}".rstrip())
-            phase_done(prefix, f"{len(results)} units" + (f" ({len(failed)} failed)" if failed else "")
-                       + f", +{count_rows('entrypoints', "WHERE source = 'llm'")} entrypoints, "
-                       f"+{count_rows('taint_paths', "WHERE source = 'llm'")} taint paths, "
-                       f"{count_rows('area', f"WHERE source = '{args.area_source}'")} areas ({args.area_source})", t)
+            parts = [f"{len(results)} units" + (f" ({len(failed)} failed)" if failed else "")]
+            if run_recon:
+                parts.append(f"+{count_rows('entrypoints', "WHERE source = 'llm'")} entrypoints, "
+                             f"+{count_rows('taint_paths', "WHERE source = 'llm'")} taint paths")
+            else:
+                parts.append("recon skipped")
+            parts.append(f"{count_rows('area', f"WHERE source = '{args.area_source}'")} areas ({args.area_source})"
+                         if run_areas else "areas skipped")
+            phase_done(prefix, ", ".join(parts), t)
 
-        # [3/5] audit: --skip-recon 이면 함께 skip
+        # [3/5] audit
         prefix, t = phase_prefix(3, PHASES, "audit"), time.monotonic()
-        if args.skip_recon or (resume and not args.reaudit):
+        if not run_audit:
             Console.line(prefix + ("skipped (resume)" if resume else "skipped"))
         else:
             stage = "audit"
@@ -610,12 +679,12 @@ def main_run(args: argparse.Namespace) -> int:
             Console.detail(f"detective queue ({args.area_source} areas): "
                            + ", ".join(f"{k} {v}" for k, v in counts.items()))
         prefix, t = phase_prefix(4, PHASES, "hacking"), time.monotonic()
-        if args.skip_lv2:
+        if not lv2:
             Console.line(prefix + "skipped")
-            Console.line(phase_prefix(5, PHASES, "report") + "skipped")
         else:
             stage = "lv2"
-            results = asyncio.run(run_with_status(AgentOrchestrator.run_async(poc=not args.skip_poc), render_hacking, prefix, t))
+            results = asyncio.run(run_with_status(AgentOrchestrator.run_async(lv2, chain=not args.skip_chain),
+                                                  render_hacking, prefix, t))
             for name, rs in results.items():
                 attempts += rs
                 detail_units(name, rs)
@@ -635,23 +704,22 @@ def main_run(args: argparse.Namespace) -> int:
             Console.detail("hypotheses: " + ", ".join(f"{s} {status.get(s, 0)}"
                                                       for s in ("success", "abandoned", "open", "superseded"))
                            + f", merged {merged}")
-            if args.skip_poc:
+            if "hacker" not in lv2:
                 phase_done(prefix, f"hypotheses {sum(status.values())} (PoC skipped, "
                            f"{count_rows('queue', "WHERE name = 'hacker' AND status = 'pending'")} waiting in hacker queue)", t)
             else:
                 phase_done(prefix, f"hypotheses {sum(status.values())} (confirmed {status.get('success', 0)}, "
                            f"abandoned {status.get('abandoned', 0)})", t)
 
-            # [5/5] report: Reporter (Lv2 루프 밖. db 는 run_dir/map.sqlite 그대로)
-            prefix = phase_prefix(5, PHASES, "report")
-            if args.skip_report or args.skip_poc:
-                Console.line(prefix + "skipped")
-            else:
-                stage = "reporter"
-                out = run_reporter(prefix)
-                attempts += [out["group"], *out["write"]]
-        print_summary(started, attempts, hacking=not args.skip_lv2 and not args.skip_poc,
-                      reported=not args.skip_lv2 and not args.skip_report and not args.skip_poc)
+        # [5/5] report: Reporter (Lv2 루프 밖. db 는 run_dir/map.sqlite 그대로)
+        prefix = phase_prefix(5, PHASES, "report")
+        if args.skip_reporter:
+            Console.line(prefix + "skipped")
+        else:
+            stage = "reporter"
+            out = run_reporter(prefix)
+            attempts += [out["group"], *out["write"]]
+        print_summary(started, attempts, hacking="hacker" in lv2, reported=not args.skip_reporter)
     except (InitializeFailedError, CodeQLError, LLMConfigError) as e:
         Console.error(f"{type(e).__name__}: {e}")
         return 1

@@ -59,6 +59,7 @@ class StaticInitializer:
     exclude: tuple[str, ...] = ()   # --exclude-dir. target 기준 상대 디렉터리. codeql 추출 (paths-ignore) 과 recon 쓰기 툴에서 제외
     exclude_glob: tuple[str, ...] = ()   # --exclude-file. target 기준 glob 패턴. exclude 와 같은 곳에서 제외
     models_path: Optional[Path] = None
+    env_file: Optional[Path] = None   # --env-file. None 이면 현재 디렉터리에서 위로 .env 를 찾는다
     language: Optional[str] = None    # --language 또는 자동 판별. codeql pack, reuse 산출물 선택
     routes_path: Optional[Path] = None   # --routes. None 이면 pack 의 기본 Routes.qll. reuse 산출물 선택에도 쓴다
     exec_network_none: bool = False   # --exec-network-none. PoC run 단계 네트워크 차단
@@ -286,7 +287,13 @@ class StaticInitializer:
         p = Path(cls.models_path).resolve()
         if not p.is_file():
             raise InitializeFailedError(f"models config not found({p})")
-        load_dotenv(find_dotenv(usecwd=True))   # 현재 디렉터리에서 위로 찾는다 (설치하면 패키지 위치는 site-packages)
+        if cls.env_file is not None:
+            env = Path(cls.env_file).resolve()
+            if not env.is_file():
+                raise InitializeFailedError(f"env file not found({env})")
+            load_dotenv(env)
+        else:
+            load_dotenv(find_dotenv(usecwd=True))   # 현재 디렉터리에서 위로 찾는다 (설치하면 패키지 위치는 site-packages)
         try:
             # BudgetLedger.init(p)
             LLMClient.init(p, on_response=_on_response)
@@ -377,3 +384,4 @@ class StaticInitializer:
         LLMClient.before_call = LLMClient.on_response = None
         # BudgetLedger.per_task_tokens, BudgetLedger.price_table = {}, {}
         cls.models_path = None
+        cls.env_file = None

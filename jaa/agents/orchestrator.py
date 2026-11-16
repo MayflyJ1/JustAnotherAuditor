@@ -33,7 +33,7 @@ class AgentOrchestrator:
 
     # 종료 기준: 네 큐 모두 pending, running 이 없을 때. 새 항목은 running 인 대화만 만들 수 있으므로
     # 네 큐 모두 없으면 True
-    # queues: 볼 큐 이름 (--skip-poc 이면 hacker, review 를 빼서 남은 가설을 기다리지 않는다)
+    # queues: 볼 큐 이름 (--skip-<agent> 로 끈 에이전트의 큐는 빼서 남은 항목을 기다리지 않는다)
     @staticmethod
     def has_active_items(queues: tuple[str, ...] = ("identifier", "detective", "hacker", "review")) -> bool:
         marks = ",".join("?" * len(queues))
@@ -55,13 +55,15 @@ class AgentOrchestrator:
     # 그 뒤에도 base image 가 빌드를 마치기 전 (BaseImageManager.is_warming_up) 에는 hacker worker 중 WARMUP_HACKERS 개만 꺼낸다
     # Detective 는 기다리지 않고 바로 시작 (가설은 등록하는 대로 hacker 큐에 들어가 hacker 시작을 기다린다)
     # FATAL_STATUS로 worker 하나가 raise 하면 TaskGroup이 나머지를 취소. 진행 중이던 항목은 running 으로 남김
-    # poc=False (--skip-poc): Identifier, Detective 만 돌린다. 가설은 hacker 큐에 pending 으로 남아 --resume 으로 이어간다
+    # agents: 돌릴 에이전트 (--skip-<agent> 로 끈 것은 빠짐). 끈 에이전트의 큐 항목은 pending 으로 남아 --resume 으로 이어간다
+    # chain=False (--skip-chain): 정지 상태에서 체인 회차를 적재하지 않고 끝낸다
     @classmethod
-    async def run_async(cls, poc: bool = True) -> dict[str, list[UnitResult]]:
-        initial = [r["id"] for r in LiteConnector.query(
-            "SELECT id FROM queue WHERE name = 'identifier' AND status IN ('pending', 'running')")]
-        names = tuple(cls.AGENTS) if poc else ("identifier", "detective")
+    async def run_async(cls, agents: tuple[str, ...] | None = None, chain: bool = True) -> dict[str, list[UnitResult]]:
+        names = tuple(cls.AGENTS) if agents is None else agents
         queues = tuple(cls.QUEUE_OF[n] for n in names)
+        # identifier 를 끄면 그 큐가 줄지 않으므로 기다리지 않는다
+        initial = [r["id"] for r in LiteConnector.query(
+            "SELECT id FROM queue WHERE name = 'identifier' AND status IN ('pending', 'running')")] if "identifier" in names else []
         results: dict[str, list[UnitResult]] = {name: [] for name in names}
         chain_lock = asyncio.Lock()
 
@@ -80,7 +82,7 @@ class AgentOrchestrator:
                     results[name].append(await cls.AGENTS[name].run_unit(row))
                 elif not cls.has_active_items(queues):
                     async with chain_lock:
-                        if not cls.has_active_items(queues) and not plan_chain_pass():
+                        if not cls.has_active_items(queues) and not (chain and plan_chain_pass()):
                             return
                 else:
                     await asyncio.sleep(POLL_SEC)
