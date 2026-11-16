@@ -258,15 +258,33 @@ def describe_policy() -> str:
     return ", ".join(parts) or "none"
 
 
+# figlet doom 폰트 (글자 간격 그대로) 로 그린 "JustAnotherAuditor". 위아래 = 줄은 가장 긴 줄 길이
+BANNER = r"""
+   ___              _     ___                 _    _                   ___              _  _  _
+  |_  |            | |   / _ \               | |  | |                 / _ \            | |(_)| |
+    | | _   _  ___ | |_ / /_\ \ _ __    ___  | |_ | |__    ___  _ __ / /_\ \ _   _   __| | _ | |_   ___   _ __
+    | || | | |/ __|| __||  _  || '_ \  / _ \ | __|| '_ \  / _ \| '__||  _  || | | | / _` || || __| / _ \ | '__|
+/\__/ /| |_| |\__ \| |_ | | | || | | || (_) || |_ | | | ||  __/| |   | | | || |_| || (_| || || |_ | (_) || |
+\____/  \__,_||___/ \__|\_| |_/|_| |_| \___/  \__||_| |_| \___||_|   \_| |_/ \__,_| \__,_||_| \__| \___/ |_|
+"""[1:-1].splitlines()
+
+
 # mode: "" (새 실행), "report only", "resume"
 def print_header(mode: str = "") -> None:
-    Console.line(f"AutoCVE  {StaticInitializer.target_path.name}")
-    Console.line(f"  run     {show_path(StaticInitializer.run_dir)}" + (f" ({mode})" if mode else ""))
-    Console.line(f"  policy  {describe_policy()}")
+    rule_banner = "=" * max(len(line) for line in BANNER)
+    for text in (rule_banner, *BANNER, rule_banner, ""):
+        Console.line(text)
+    rows = [("target", show_path(StaticInitializer.target_path)),
+            ("run", show_path(StaticInitializer.run_dir) + (f" ({mode})" if mode else "")),
+            ("policy", describe_policy())]
     if StaticInitializer.language:
-        Console.line(f"  lang    {StaticInitializer.language}")
+        rows.append(("lang", StaticInitializer.language))
     if StaticInitializer.routes_path:
-        Console.line(f"  routes  {show_path(StaticInitializer.routes_path)}")
+        rows.append(("routes", show_path(StaticInitializer.routes_path)))
+    for label, value in rows:
+        Console.line(f"{label:<9}{value}")
+    rule_line = "-" * max(len(line) for line in BANNER)
+    Console.line(rule_line)
     # --verbose: 지금까지의 절대 경로 줄
     Console.detail(f"target: {StaticInitializer.target_path}")
     Console.detail(f"db:     {StaticInitializer.db_path}")
@@ -451,19 +469,6 @@ def main_report_only(args: argparse.Namespace) -> int:
         StaticInitializer.shutdown()
         restore_logging()
     return 0
-
-
-def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
-    Console.reset()
-    Console.verbose = args.verbose
-    restore = apply_tuning(args)
-    try:
-        if args.report_only is not None and args.resume is None:   # 둘 다 주면 main_run 의 충돌 검사가 알린다
-            return main_report_only(args)
-        return main_run(args)
-    finally:
-        restore()
 
 
 # --resume --detective / --chain: 영역이 없으면 --area-source 로 만들고, 조사 단위 또는 체인 1회차를 적재. 반환: 영역 대화 결과
@@ -737,6 +742,18 @@ def main_run(args: argparse.Namespace) -> int:
         StaticInitializer.shutdown()
         restore_logging()
     return 0
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    Console.reset()
+    Console.verbose = args.verbose
+    restore = apply_tuning(args)
+    try:
+        if args.report_only is not None and args.resume is None:   # 둘 다 주면 main_run 의 충돌 검사가 알린다
+            return main_report_only(args)
+        return main_run(args)
+    finally:
+        restore()
 
 
 if __name__ == "__main__":
