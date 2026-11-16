@@ -18,7 +18,7 @@ jaa --target ./some-repo
 - Developers who want a thorough code audit of their own code
 
 # Test Results
-## add a chart of cve, ghsa gained using this program
+## add a chart of cve, ghsa gained using this program 대충 한 12월 쯤에 ㄱㄱ
 
 # Requirements
 - Python 3.14+
@@ -65,6 +65,10 @@ Rewrite the reports of a finished run:
 ```
 jaa --target ./some-repo --report-only results/some-repo/<UTC>
 ```
+
+## Recommendations
+- This is an assiste tool, built on the premise of HITL. Report drafts are drafts: verify and rewrite them before sending.
+- Use your own CodeQL query for each tests. It **significantly** enhances the result. If you don't know or too lazy to write a CodeQL query, don't worry; LLMs can work miracles.
 
 ## Models
 Each agent uses a profile from `models.yaml`. The default sends the long, judgment-heavy conversations to a strong model and the high-volume ones to a cheap model:
@@ -158,7 +162,7 @@ Groups confirmed findings by root cause and writes a report draft per group in `
 
 # Safety
 - PoCs are real exploits run against the target in local Docker containers. Use `--exec-network-none` to block the network in the run step. The build step keeps network access to install dependencies.
-- Only audit code you are allowed to test, and report findings through the project's security policy (coordinated disclosure). Report drafts are drafts: verify and rewrite them before sending.
+- This project is for security research only. Only audit code you are allowed to test, and report findings through the project's security policy (coordinated disclosure).
 - `logs/` and `poc/` contain working exploits for unpatched issues. Do not publish them.
 
 # License
