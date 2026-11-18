@@ -12,7 +12,7 @@ this.use('/projects', new ProjectController(config, services).router);
 The base class turns each entry into Express routes (see `express.md`), usually as
 `this.app[method](path, ...builtInMiddleware, checkPermission(permission), ...middleware, handler.bind(this))`.
 The map's `guard` column holds the declared `permission` (or the helper's default when none is passed) only when
-the run used a route model for this base class (`--routes`); with the default model these routes are not in the map
+the run used a route model for this base class (`--routes-query`); with the default model these routes are not in the map
 and `guard` is empty, so read the registration call itself.
 
 ## Read the base class first

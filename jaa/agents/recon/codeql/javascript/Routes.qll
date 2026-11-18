@@ -11,7 +11,7 @@
  * Both have guard "".
  *
  * A target with its own registration style (e.g. a controller base class) passes its model with
- * `--routes FILE`. That file replaces this one and must define
+ * `--routes-query FILE`. That file replaces this one and must define
  * `routeHandler(Function f, string method, string route, string guard)` and
  * `routeParameter(DataFlow::Node n)`. This default is then available as `DefaultRoutes`, so the
  * file can extend it: `import DefaultRoutes as D` and `D::routeHandler(f, method, route, guard) or ...`.

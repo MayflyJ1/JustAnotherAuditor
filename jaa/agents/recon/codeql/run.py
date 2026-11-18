@@ -30,9 +30,9 @@ STDERR_TAIL = 20
 CODESCANNING_CONFIG = "codescanning-config.yml"
 # 산출물을 만든 언어 한 줄. 없으면 언어 분리 전 산출물이라 python
 LANGUAGE_FILE = "language"
-# --routes 로 받은 route 모델 사본. 없으면 pack 의 기본 Routes.qll 로 만든 산출물
+# --routes-query 로 받은 route 모델 사본. 없으면 pack 의 기본 Routes.qll 로 만든 산출물
 ROUTES_FILE = "routes.qll"
-# --routes 를 쓸 때 pack 을 복사해 두는 out_dir 하위 디렉터리
+# --routes-query 를 쓸 때 pack 을 복사해 두는 out_dir 하위 디렉터리
 PACK_COPY_DIR = "pack"
 
 

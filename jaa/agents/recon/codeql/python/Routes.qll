@@ -9,7 +9,7 @@
  * Purely syntactic on purpose: false positives (e.g. `@cache.get`) are accepted,
  * missed routes are not.
  *
- * A target with its own registration style passes its model with `--routes FILE`. That file
+ * A target with its own registration style passes its model with `--routes-query FILE`. That file
  * replaces this one and must define `routeHandler(Function f, string method, string route)` and
  * `routeParameter(DataFlow::ParameterNode p)`. This default is then available as
  * `DefaultRoutes`, so the file can extend it: `import DefaultRoutes as D` and

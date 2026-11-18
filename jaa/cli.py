@@ -432,11 +432,11 @@ def print_summary(started: float, attempts: list, hacking: bool, reported: bool)
 
 SKIP_STAGES = ("recon", "auditor", "identifier", "detective", "hacker", "reviewer", "reporter", "chain")
 REPORT_ONLY_CONFLICTS = (("db", "--db"), ("out_dir", "--out-dir"), ("reuse_codeql", "--reuse-codeql"),
-                         ("language", "--language"), ("routes", "--routes"),
+                         ("language", "--language"), ("routes_query", "--routes-query"),
                          *((f"skip_{a}", f"--skip-{a}") for a in SKIP_STAGES))
 # --resume: 지도, recon, audit, 큐 적재에만 쓰이는 옵션 (조용히 무시하면 적용됐다고 착각할 수 있다)
 RESUME_CONFLICTS = (("db", "--db"), ("out_dir", "--out-dir"), ("reuse_codeql", "--reuse-codeql"),
-                    ("exclude_dir", "--exclude-dir"), ("exclude_file", "--exclude-file"), ("language", "--language"), ("routes", "--routes"),
+                    ("exclude_dir", "--exclude-dir"), ("exclude_file", "--exclude-file"), ("language", "--language"), ("routes_query", "--routes-query"),
                     ("skip_recon", "--skip-recon"), ("skip_auditor", "--skip-auditor"),
                     ("extensive_defense_check", "--extensive-defense-check"), ("report_only", "--report-only"))
 
@@ -550,11 +550,11 @@ def main_run(args: argparse.Namespace) -> int:
     StaticInitializer.reuse_codeql = args.reuse_codeql
     StaticInitializer.exclude = tuple(args.exclude_dir)
     StaticInitializer.exclude_glob = tuple(args.exclude_file)
-    if args.routes is not None:
-        if not args.routes.is_file() or args.routes.suffix != ".qll":
-            Console.error(f"--routes must be an existing .qll file: {args.routes}")
+    if args.routes_query is not None:
+        if not args.routes_query.is_file() or args.routes_query.suffix != ".qll":
+            Console.error(f"--routes-query must be an existing .qll file: {args.routes_query}")
             return 1
-        StaticInitializer.routes_path = args.routes.resolve()
+        StaticInitializer.routes_path = args.routes_query.resolve()
     if not resume and args.target.is_dir():   # 없는 대상은 init_target 이 오류
         try:
             StaticInitializer.language = args.language or detect_language(args.target, StaticInitializer.exclude,
