@@ -179,7 +179,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     scope = ap.add_argument_group("analysis scope")
     scope.add_argument("--language", choices=available_languages(), default=None,
                        help="codeql language (default: detected from the target's code file counts)")
-    scope.add_argument("--routes", type=Path, default=None, metavar="FILE",
+    scope.add_argument("--routes-query", type=Path, default=None, metavar="FILE",
                        help="route model .qll to use instead of the pack's default Routes.qll. It defines routeHandler "
                             "and routeParameter, and can extend the default model with import DefaultRoutes as D")
     scope.add_argument("--exclude-dir", action="append", default=[], metavar="DIR",
@@ -205,6 +205,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     limit = ap.add_argument_group("run limits")
     limit.add_argument("--ram", type=int, default=None,
                        help="codeql memory in MB (default: codeql's default)")
+    limit.add_argument("--threads-codeql", type=positive_int, default=8, metavar="N",
+                       help="codeql threads for database creation and queries (default: 8)")
     limit.add_argument("--workers", action="append", default=[], type=agent_count(WORKER_AGENTS), metavar="AGENT=N",
                        help=f"concurrent conversations per agent. Repeatable (default: {AgentOrchestrator.WORKERS})")
     limit.add_argument("--max-iterations", action="append", default=[], type=agent_count(ITERATION_AGENTS),
@@ -604,7 +606,7 @@ def main_run(args: argparse.Namespace) -> int:
         prefix, t = phase_prefix(1, PHASES, "map"), time.monotonic()
         if not resume and not args.reuse_codeql:
             run_codeql(StaticInitializer.target_path, StaticInitializer.codeql_currdir, StaticInitializer.language,
-                       ram=args.ram, max_paths=args.max_paths, exclude=StaticInitializer.exclude,
+                       ram=args.ram, threads=args.threads_codeql, max_paths=args.max_paths, exclude=StaticInitializer.exclude,
                        routes=StaticInitializer.routes_path, exclude_glob=StaticInitializer.exclude_glob,
                        progress=lambda step: Console.status(f"{prefix}codeql {step}..."))
         if not resume:

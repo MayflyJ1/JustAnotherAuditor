@@ -93,7 +93,7 @@ jaa --target ./some-repo --models ./models.yaml
 | config files | `--models`, `--env-file` |
 | run modes | `--resume`, `--report-only`, `--reaudit`, `--detective`, `--chain`, `--reuse-codeql` |
 | skip | `--skip-recon`, `--skip-auditor`, `--skip-identifier`, `--skip-detective`, `--skip-hacker`, `--skip-reviewer`, `--skip-reporter`, `--skip-chain` |
-| analysis scope | `--language`, `--routes`, `--exclude-dir`, `--exclude-file`, `--max-paths`, `--security-policy`, `--extensive-defense-check`, `--area-source` |
+| analysis scope | `--language`, `--routes-query`, `--exclude-dir`, `--exclude-file`, `--max-paths`, `--security-policy`, `--extensive-defense-check`, `--area-source` |
 | run limits | `--ram`, `--workers`, `--max-iterations`, `--max-tokens`, `--max-failed-hacker`, `--max-failed-identifier`, `--exec-network-none`, `--docker-concurrency`, `--container-memory`, `--container-cpus`, `--max-poc-file-bytes` |
 
 A skip that leaves a later stage without input stops before the run. For example, `--skip-hacker` also needs `--skip-reviewer` and `--skip-chain`, because the Reviewer only judges Hacker PoCs.

@@ -165,7 +165,7 @@ def prepare_pack(language: str, out_dir: Path, routes: Optional[Path] = None) ->
     return copy
 
 
-def run_codeql(target: Path, out_dir: Path, language: str, ram: Optional[int] = None,
+def run_codeql(target: Path, out_dir: Path, language: str, ram: Optional[int] = None, threads: int = 8,
                max_paths: int = DEFAULT_MAX_PATHS, exclude: tuple[str, ...] = (),
                progress: Optional[Callable[[str], None]] = None, routes: Optional[Path] = None,
                exclude_glob: tuple[str, ...] = ()) -> Path:
@@ -179,6 +179,7 @@ def run_codeql(target: Path, out_dir: Path, language: str, ram: Optional[int] = 
     pack = prepare_pack(language, out_dir, routes)
     db = out_dir / "db"
     ram_opt = [f"--ram={ram}"] if ram is not None else []
+    threads_opt = [f"--threads={threads}"]
     cfg = write_codescanning_config(out_dir, exclude, exclude_glob)
     cfg_opt = [f"--codescanning-config={cfg}"] if cfg is not None else []
 
@@ -186,12 +187,12 @@ def run_codeql(target: Path, out_dir: Path, language: str, ram: Optional[int] = 
     _run(["codeql", "pack", "install", str(pack)], logs / "pack_install.log")
     step("creating database")
     _run(["codeql", "database", "create", str(db), f"--language={language}",
-          f"--source-root={target}", "--overwrite", *cfg_opt, *ram_opt], logs / "database_create.log")
+          f"--source-root={target}", "--overwrite", *cfg_opt, *ram_opt, *threads_opt], logs / "database_create.log")
 
     for i, q in enumerate(TABLE_QUERIES):
         step(f"queries {i}/{n_queries}")
         bqrs = out_dir / f"{q}.bqrs"
-        _run(["codeql", "query", "run", "-d", str(db), "-o", str(bqrs), *ram_opt,
+        _run(["codeql", "query", "run", "-d", str(db), "-o", str(bqrs), *ram_opt, *threads_opt,
               str(pack / f"{q}.ql")], logs / f"{q}.log")
         _run(["codeql", "bqrs", "decode", "--format=csv", "-o", str(out_dir / f"{q}.csv"),
               str(bqrs)], logs / f"{q}_decode.log")
@@ -200,7 +201,7 @@ def run_codeql(target: Path, out_dir: Path, language: str, ram: Optional[int] = 
     sarif = out_dir / "taintpaths.sarif"
     _run(["codeql", "database", "analyze", str(db), str(pack / "taintpaths.ql"),
           "--format=sarif-latest", f"--output={sarif}", f"--max-paths={max_paths}",
-          "--rerun", *ram_opt], logs / "taintpaths.log")
+          "--rerun", *ram_opt, *threads_opt], logs / "taintpaths.log")
 
     (out_dir / LANGUAGE_FILE).write_text(language + "\n", encoding="utf-8")
 
