@@ -182,6 +182,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     scope.add_argument("--routes-query", type=Path, default=None, metavar="FILE",
                        help="route model .qll to use instead of the pack's default Routes.qll. It defines routeHandler "
                             "and routeParameter, and can extend the default model with import DefaultRoutes as D")
+    scope.add_argument("--taintpaths-query", type=Path, default=None, metavar="FILE",
+                       help="taint path query .ql to use instead of the pack's taintpaths.ql. It runs inside a copy of "
+                            "the pack (can import Sinkable, Routes). Its message must contain 'reaches <kind> sink'. A "
+                            "@kind problem query whose message links the source with $@ gives two-step paths "
+                            "(source, sink) without the path graph")
     scope.add_argument("--exclude-dir", action="append", default=[], metavar="DIR",
                        help="directory relative to the target to exclude from codeql extraction. Repeatable "
                             "(e.g. --exclude-dir test --exclude-dir demo)")
@@ -283,6 +288,8 @@ def print_header(mode: str = "") -> None:
         rows.append(("lang", StaticInitializer.language))
     if StaticInitializer.routes_path:
         rows.append(("routes", show_path(StaticInitializer.routes_path)))
+    if StaticInitializer.taintpaths_path:
+        rows.append(("taint", show_path(StaticInitializer.taintpaths_path)))
     for label, value in rows:
         Console.line(f"{label:<9}{value}")
     rule_line = "-" * max(len(line) for line in BANNER)
@@ -433,11 +440,12 @@ def print_summary(started: float, attempts: list, hacking: bool, reported: bool)
 SKIP_STAGES = ("recon", "auditor", "identifier", "detective", "hacker", "reviewer", "reporter", "chain")
 REPORT_ONLY_CONFLICTS = (("db", "--db"), ("out_dir", "--out-dir"), ("reuse_codeql", "--reuse-codeql"),
                          ("language", "--language"), ("routes_query", "--routes-query"),
+                         ("taintpaths_query", "--taintpaths-query"),
                          *((f"skip_{a}", f"--skip-{a}") for a in SKIP_STAGES))
 # --resume: 지도, recon, audit, 큐 적재에만 쓰이는 옵션 (조용히 무시하면 적용됐다고 착각할 수 있다)
 RESUME_CONFLICTS = (("db", "--db"), ("out_dir", "--out-dir"), ("reuse_codeql", "--reuse-codeql"),
                     ("exclude_dir", "--exclude-dir"), ("exclude_file", "--exclude-file"), ("language", "--language"), ("routes_query", "--routes-query"),
-                    ("skip_recon", "--skip-recon"), ("skip_auditor", "--skip-auditor"),
+                    ("taintpaths_query", "--taintpaths-query"), ("skip_recon", "--skip-recon"), ("skip_auditor", "--skip-auditor"),
                     ("extensive_defense_check", "--extensive-defense-check"), ("report_only", "--report-only"))
 
 
@@ -555,6 +563,11 @@ def main_run(args: argparse.Namespace) -> int:
             Console.error(f"--routes-query must be an existing .qll file: {args.routes_query}")
             return 1
         StaticInitializer.routes_path = args.routes_query.resolve()
+    if args.taintpaths_query is not None:
+        if not args.taintpaths_query.is_file() or args.taintpaths_query.suffix != ".ql":
+            Console.error(f"--taintpaths-query must be an existing .ql file: {args.taintpaths_query}")
+            return 1
+        StaticInitializer.taintpaths_path = args.taintpaths_query.resolve()
     if not resume and args.target.is_dir():   # 없는 대상은 init_target 이 오류
         try:
             StaticInitializer.language = args.language or detect_language(args.target, StaticInitializer.exclude,
@@ -608,6 +621,7 @@ def main_run(args: argparse.Namespace) -> int:
             run_codeql(StaticInitializer.target_path, StaticInitializer.codeql_currdir, StaticInitializer.language,
                        ram=args.ram, threads=args.threads_codeql, max_paths=args.max_paths, exclude=StaticInitializer.exclude,
                        routes=StaticInitializer.routes_path, exclude_glob=StaticInitializer.exclude_glob,
+                       taintpaths=StaticInitializer.taintpaths_path,
                        progress=lambda step: Console.status(f"{prefix}codeql {step}..."))
         if not resume:
             Console.status(prefix + "building map...")

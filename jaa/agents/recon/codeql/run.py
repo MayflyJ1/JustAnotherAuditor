@@ -32,7 +32,9 @@ CODESCANNING_CONFIG = "codescanning-config.yml"
 LANGUAGE_FILE = "language"
 # --routes-query 로 받은 route 모델 사본. 없으면 pack 의 기본 Routes.qll 로 만든 산출물
 ROUTES_FILE = "routes.qll"
-# --routes-query 를 쓸 때 pack 을 복사해 두는 out_dir 하위 디렉터리
+# --taintpaths-query 로 받은 taint 경로 쿼리 사본. 없으면 pack 의 기본 taintpaths.ql 로 만든 산출물
+TAINTPATHS_FILE = "taintpaths.ql"
+# --routes-query, --taintpaths-query 를 쓸 때 pack 을 복사해 두는 out_dir 하위 디렉터리
 PACK_COPY_DIR = "pack"
 
 
@@ -148,27 +150,40 @@ def read_codeql_routes(out_dir: Path) -> Optional[str]:
     return f.read_text(encoding="utf-8") if f.is_file() else None
 
 
-# 쿼리를 돌릴 pack. routes 가 없으면 원본 pack 그대로
-# routes 가 있으면 pack 을 out_dir/pack 에 복사해 Routes.qll 을 그 파일로 바꾸고, 원래 Routes.qll 은
+# out_dir 산출물을 만든 taint 경로 쿼리 내용. 기본 taintpaths.ql 로 만들었으면 None
+def read_codeql_taintpaths(out_dir: Path) -> Optional[str]:
+    f = out_dir / TAINTPATHS_FILE
+    return f.read_text(encoding="utf-8") if f.is_file() else None
+
+
+# 쿼리를 돌릴 pack. routes, taintpaths 가 둘 다 없으면 원본 pack 그대로
+# 하나라도 있으면 pack 을 out_dir/pack 에 복사한다. routes: Routes.qll 을 그 파일로 바꾸고, 원래 Routes.qll 은
 # DefaultRoutes.qll 로 남긴다 (routes 파일이 import DefaultRoutes 로 기본 모델을 확장할 수 있게)
-def prepare_pack(language: str, out_dir: Path, routes: Optional[Path] = None) -> Path:
+# taintpaths: taintpaths.ql 을 그 파일로 바꾼다 (pack 의 Sinkable, Routes 를 import 할 수 있게)
+def prepare_pack(language: str, out_dir: Path, routes: Optional[Path] = None,
+                 taintpaths: Optional[Path] = None) -> Path:
     pack = PACK_ROOT / language
     (out_dir / ROUTES_FILE).unlink(missing_ok=True)
-    if routes is None:
+    (out_dir / TAINTPATHS_FILE).unlink(missing_ok=True)
+    if routes is None and taintpaths is None:
         return pack
     copy = out_dir / PACK_COPY_DIR
     shutil.rmtree(copy, ignore_errors=True)
     shutil.copytree(pack, copy)
-    (copy / "Routes.qll").rename(copy / "DefaultRoutes.qll")
-    shutil.copyfile(routes, copy / "Routes.qll")
-    shutil.copyfile(routes, out_dir / ROUTES_FILE)
+    if routes is not None:
+        (copy / "Routes.qll").rename(copy / "DefaultRoutes.qll")
+        shutil.copyfile(routes, copy / "Routes.qll")
+        shutil.copyfile(routes, out_dir / ROUTES_FILE)
+    if taintpaths is not None:
+        shutil.copyfile(taintpaths, copy / "taintpaths.ql")
+        shutil.copyfile(taintpaths, out_dir / TAINTPATHS_FILE)
     return copy
 
 
 def run_codeql(target: Path, out_dir: Path, language: str, ram: Optional[int] = None, threads: int = 8,
                max_paths: int = DEFAULT_MAX_PATHS, exclude: tuple[str, ...] = (),
                progress: Optional[Callable[[str], None]] = None, routes: Optional[Path] = None,
-               exclude_glob: tuple[str, ...] = ()) -> Path:
+               exclude_glob: tuple[str, ...] = (), taintpaths: Optional[Path] = None) -> Path:
     n_queries = len(TABLE_QUERIES) + 1   # 표 쿼리 + taintpaths
 
     def step(text: str) -> None:
@@ -176,7 +191,7 @@ def run_codeql(target: Path, out_dir: Path, language: str, ram: Optional[int] = 
             progress(text)
     logs = out_dir / "logs"
     logs.mkdir(parents=True, exist_ok=True)
-    pack = prepare_pack(language, out_dir, routes)
+    pack = prepare_pack(language, out_dir, routes, taintpaths)
     db = out_dir / "db"
     ram_opt = [f"--ram={ram}"] if ram is not None else []
     threads_opt = [f"--threads={threads}"]

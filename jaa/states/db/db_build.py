@@ -486,11 +486,14 @@ def parse_codeql(codeql_out: Path) -> dict:
         sink_ids = sink_by_key.get((sink_file, sloc["region"]["startLine"], kind), [])
         if not sink_ids:
             no_sink += 1
-        for cf in res.get("codeFlows", []):
+        flows = [[s["location"]["physicalLocation"] for s in cf["threadFlows"][0]["locations"]]
+                 for cf in res.get("codeFlows", [])]
+        # problem 쿼리 (--taintpaths-query, 경로 그래프 없음): $@ 로 링크한 source 와 sink 두 단계
+        if not flows and res.get("relatedLocations"):
+            flows = [[res["relatedLocations"][0]["physicalLocation"], sloc]]
+        for flow in flows:
             n_flows += 1
-            steps = [(s["location"]["physicalLocation"]["artifactLocation"]["uri"],
-                      s["location"]["physicalLocation"]["region"]["startLine"])
-                     for s in cf["threadFlows"][0]["locations"]]
+            steps = [(loc["artifactLocation"]["uri"], loc["region"]["startLine"]) for loc in flow]
             # 연속으로 같은 함수인 step 은 한 행으로
             nodes = []
             for path, line in steps:

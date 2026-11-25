@@ -11,7 +11,8 @@ from typing import Optional
 from dotenv import find_dotenv, load_dotenv
 
 from jaa.agents.recon.codeql.run import (LANGUAGE_FILE, OUTPUTS, match_exclude_glob, normalize_exclude, normalize_exclude_glob,
-                                     read_codeql_language, read_codeql_routes, read_codescanning_exclude)
+                                     read_codeql_language, read_codeql_routes, read_codeql_taintpaths,
+                                     read_codescanning_exclude)
 import jaa.agents.sandbox as sdbx
 from jaa.agents.base_image import BaseImageManager
 from jaa.agents.sandbox import Sandbox
@@ -62,6 +63,7 @@ class StaticInitializer:
     env_file: Optional[Path] = None   # --env-file. None 이면 현재 디렉터리에서 위로 .env 를 찾는다
     language: Optional[str] = None    # --language 또는 자동 판별. codeql pack, reuse 산출물 선택
     routes_path: Optional[Path] = None   # --routes. None 이면 pack 의 기본 Routes.qll. reuse 산출물 선택에도 쓴다
+    taintpaths_path: Optional[Path] = None   # --taintpaths-query. None 이면 pack 의 기본 taintpaths.ql. reuse 선택에도 쓴다
     exec_network_none: bool = False   # --exec-network-none. PoC run 단계 네트워크 차단
     docker_concurrency: Optional[int] = None   # --docker-concurrency. None 이면 sandbox.SANDBOX_CONCURRENCY
     security_policy_paths: tuple[Path, ...] = ()   # --security-policy (반복). 비면 대상에서 탐색
@@ -167,14 +169,17 @@ class StaticInitializer:
         if cls.reuse_codeql:
             exclude = set(normalize_exclude(cls.exclude)) | set(normalize_exclude_glob(cls.exclude_glob))
             routes = cls.routes_path.read_text(encoding="utf-8") if cls.routes_path else None
+            taintpaths = cls.taintpaths_path.read_text(encoding="utf-8") if cls.taintpaths_path else None
             runs = sorted((d for d in root.glob("*/codeql")
                            if d.is_dir() and all((d / o).is_file() for o in OUTPUTS)
                            and read_codescanning_exclude(d) == exclude
                            and read_codeql_language(d) == cls.language
-                           and read_codeql_routes(d) == routes), key=lambda d: d.parent.name)
+                           and read_codeql_routes(d) == routes
+                           and read_codeql_taintpaths(d) == taintpaths), key=lambda d: d.parent.name)
             if not runs:
                 raise InitializeFailedError(f"no reusable codeql output in {root} with exclude {sorted(exclude)},"
-                                            f" language {cls.language} and routes {cls.routes_path or 'default'}")
+                                            f" language {cls.language}, routes {cls.routes_path or 'default'}"
+                                            f" and taintpaths {cls.taintpaths_path or 'default'}")
             cls.codeql_currdir = runs[-1]
         elif shutil.which("codeql") is None:
             raise InitializeFailedError("codeql not found in PATH")
@@ -372,6 +377,7 @@ class StaticInitializer:
         cls.exclude_glob = ()
         cls.language = None
         cls.routes_path = None
+        cls.taintpaths_path = None
         cls.exec_network_none = False
         cls.docker_concurrency = None
         cls.security_policy_paths = ()
