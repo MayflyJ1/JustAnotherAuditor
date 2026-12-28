@@ -13,7 +13,8 @@ from jaa.agents.tools import LoggedAsyncTool, load_lines
 from jaa.states.static_init import StaticInitializer
 
 EVIDENCE_REF = re.compile(r"([^\s,;()`'\"]+):(\d+)")
-EVIDENCE_ITEM = re.compile(r"([^\s,;()`'\"]+):(\d+)\s+\"([^\"]+)\"")   # path:line "인용"
+EVIDENCE_QUOTE = r'"((?:\\"|[^"])+)"'
+EVIDENCE_ITEM = re.compile(r"([^\s,;()`'\"]+):(\d+)\s+" + EVIDENCE_QUOTE)   # path:line "인용"
 QUOTE_MIN = 10       # 인용문 최소 길이 (공백 정리 후)
 QUOTE_WINDOW = 2     # 인용문을 찾는 범위: 인용한 줄 앞뒤 줄 수
 
@@ -108,7 +109,7 @@ class DetectiveSession:
     @staticmethod
     def check_evidence(evidence: str) -> None:
         items = EVIDENCE_ITEM.findall(evidence)
-        bare = EVIDENCE_REF.findall(re.sub(r'"[^"]*"', "", evidence))
+        bare = EVIDENCE_REF.findall(re.sub(EVIDENCE_QUOTE, "", evidence))
         if not items or len(bare) != len(items):
             raise ToolError('give evidence as path:line "quote", each location followed by a short exact quote of '
                             'what that line says, e.g. app/auth.py:42 "if not user.is_admin:"')
@@ -125,7 +126,7 @@ class DetectiveSession:
             if len(q) < QUOTE_MIN:
                 raise ToolError(f"evidence {path}:{line}: quote is too short; quote the words that show it")
             window = " ".join(" ".join(lines[max(0, n - 1 - QUOTE_WINDOW):n + QUOTE_WINDOW]).split())
-            if q not in window:
+            if q not in window and q.replace('\\"', '"') not in window:
                 raise ToolError(f"evidence {path}:{line}: the quote does not appear within {QUOTE_WINDOW} lines of "
                                 "that line; read it again and quote it exactly")
 

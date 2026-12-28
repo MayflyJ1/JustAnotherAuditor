@@ -80,7 +80,7 @@ def parse_location(location: str) -> tuple[str, int]:
 class DetectiveAgent:
     NODE = "detective"
     PROMPT = Path(__file__).resolve().parent / "prompts" / "detective_prompt.v1.md"
-    PLAN_MAX_ITERATIONS = 40
+    PLAN_MAX_ITERATIONS = 80
     MAX_ITERATIONS = 100            # 조사, 체인 단위
     RECHECK_MAX_ITERATIONS = 40
     MAX_TOKENS = 16000
