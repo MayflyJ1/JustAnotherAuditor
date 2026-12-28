@@ -18,7 +18,45 @@ jaa --target ./some-repo
 - Developers who want a thorough code audit of their own code
 
 # Test Results
-## add a chart of cve, ghsa gained using this program 대충 한 12월 쯤에 ㄱㄱ
+35 published advisories across 5 open source projects, as of 2026-12-28: 1 Critical, 7 High, 26 Moderate, 1 Low.
+
+| Repository | Advisory | Severity (CVSS) | CVE |
+|---|---|---|---|
+| [indico/indico](https://github.com/indico/indico) | [GHSA-8jf6-2275-3wcm](https://github.com/indico/indico/security/advisories/GHSA-8jf6-2275-3wcm) | Moderate | Pending |
+| [indico/indico](https://github.com/indico/indico) | [GHSA-g3j6-p33m-m226](https://github.com/indico/indico/security/advisories/GHSA-g3j6-p33m-m226) | Moderate | Pending |
+| [indico/indico](https://github.com/indico/indico) | [GHSA-c5rp-2r66-phhw](https://github.com/indico/indico/security/advisories/GHSA-c5rp-2r66-phhw) | Low | Pending |
+| [pyload/pyload](https://github.com/pyload/pyload) | [GHSA-jchh-84j5-v5gh](https://github.com/pyload/pyload/security/advisories/GHSA-jchh-84j5-v5gh) | Moderate (6.5) | [CVE-2026-150355](https://nvd.nist.gov/vuln/detail/CVE-2026-150355) |
+| [rommapp/romm](https://github.com/rommapp/romm) | [GHSA-fqp6-x89j-4wcq](https://github.com/rommapp/romm/security/advisories/GHSA-fqp6-x89j-4wcq) | High (8.0) | - |
+| [rommapp/romm](https://github.com/rommapp/romm) | [GHSA-jh62-v95f-jxwp](https://github.com/rommapp/romm/security/advisories/GHSA-jh62-v95f-jxwp) | High (8.0) | - |
+| [rommapp/romm](https://github.com/rommapp/romm) | [GHSA-4r94-6v84-wq9c](https://github.com/rommapp/romm/security/advisories/GHSA-4r94-6v84-wq9c) | High (7.1) | - |
+| [rommapp/romm](https://github.com/rommapp/romm) | [GHSA-cjmp-g72r-fgvg](https://github.com/rommapp/romm/security/advisories/GHSA-cjmp-g72r-fgvg) | High (7.1) | - |
+| [rommapp/romm](https://github.com/rommapp/romm) | [GHSA-7p73-8vq9-x57v](https://github.com/rommapp/romm/security/advisories/GHSA-7p73-8vq9-x57v) | Moderate (6.5) | - |
+| [rommapp/romm](https://github.com/rommapp/romm) | [GHSA-8f26-x5jv-x57v](https://github.com/rommapp/romm/security/advisories/GHSA-8f26-x5jv-x57v) | Moderate (6.5) | - |
+| [rommapp/romm](https://github.com/rommapp/romm) | [GHSA-hmfp-j4j9-cf3f](https://github.com/rommapp/romm/security/advisories/GHSA-hmfp-j4j9-cf3f) | Moderate (6.5) | - |
+| [rommapp/romm](https://github.com/rommapp/romm) | [GHSA-rmj3-php6-gj5c](https://github.com/rommapp/romm/security/advisories/GHSA-rmj3-php6-gj5c) | Moderate (6.5) | - |
+| [rommapp/romm](https://github.com/rommapp/romm) | [GHSA-vmg6-p8wh-77p3](https://github.com/rommapp/romm/security/advisories/GHSA-vmg6-p8wh-77p3) | Moderate (6.5) | - |
+| [rommapp/romm](https://github.com/rommapp/romm) | [GHSA-gjfv-jq6p-m2w4](https://github.com/rommapp/romm/security/advisories/GHSA-gjfv-jq6p-m2w4) | Moderate (5.3) | - |
+| [rommapp/romm](https://github.com/rommapp/romm) | [GHSA-qxph-vh5c-cj6c](https://github.com/rommapp/romm/security/advisories/GHSA-qxph-vh5c-cj6c) | Moderate (5.3) | - |
+| [rommapp/romm](https://github.com/rommapp/romm) | [GHSA-f24w-m56h-pffq](https://github.com/rommapp/romm/security/advisories/GHSA-f24w-m56h-pffq) | Moderate (4.9) | - |
+| [rommapp/romm](https://github.com/rommapp/romm) | [GHSA-5rg4-m4p5-2fw2](https://github.com/rommapp/romm/security/advisories/GHSA-5rg4-m4p5-2fw2) | Moderate (4.3) | - |
+| [rommapp/romm](https://github.com/rommapp/romm) | [GHSA-p8vf-c3mg-9rxh](https://github.com/rommapp/romm/security/advisories/GHSA-p8vf-c3mg-9rxh) | Moderate (4.3) | - |
+| [rommapp/romm](https://github.com/rommapp/romm) | [GHSA-qw4h-prc4-wp93](https://github.com/rommapp/romm/security/advisories/GHSA-qw4h-prc4-wp93) | Moderate (4.3) | - |
+| [rommapp/romm](https://github.com/rommapp/romm) | [GHSA-xmhc-399w-27qc](https://github.com/rommapp/romm/security/advisories/GHSA-xmhc-399w-27qc) | Moderate (4.3) | - |
+| [TandoorRecipes/recipes](https://github.com/TandoorRecipes/recipes) | [GHSA-7gg4-cm2v-2p42](https://github.com/TandoorRecipes/recipes/security/advisories/GHSA-7gg4-cm2v-2p42) | Moderate (6.5) | Pending |
+| [TandoorRecipes/recipes](https://github.com/TandoorRecipes/recipes) | [GHSA-7h42-2qmc-rfw4](https://github.com/TandoorRecipes/recipes/security/advisories/GHSA-7h42-2qmc-rfw4) | Moderate (6.5) | Pending |
+| [TandoorRecipes/recipes](https://github.com/TandoorRecipes/recipes) | [GHSA-p93c-6m6f-h588](https://github.com/TandoorRecipes/recipes/security/advisories/GHSA-p93c-6m6f-h588) | Moderate (6.5) | Pending |
+| [TandoorRecipes/recipes](https://github.com/TandoorRecipes/recipes) | [GHSA-p9gr-v4cj-7wvx](https://github.com/TandoorRecipes/recipes/security/advisories/GHSA-p9gr-v4cj-7wvx) | Moderate (6.4) | Pending |
+| [TandoorRecipes/recipes](https://github.com/TandoorRecipes/recipes) | [GHSA-q9j5-86v5-r2hg](https://github.com/TandoorRecipes/recipes/security/advisories/GHSA-q9j5-86v5-r2hg) | Moderate (5.4) | Pending |
+| [TandoorRecipes/recipes](https://github.com/TandoorRecipes/recipes) | [GHSA-c34j-hcg4-386m](https://github.com/TandoorRecipes/recipes/security/advisories/GHSA-c34j-hcg4-386m) | Moderate (4.3) | Pending |
+| [TandoorRecipes/recipes](https://github.com/TandoorRecipes/recipes) | [GHSA-pmqm-pmxf-fr3g](https://github.com/TandoorRecipes/recipes/security/advisories/GHSA-pmqm-pmxf-fr3g) | Moderate (4.3) | Pending |
+| [Unleash/unleash](https://github.com/Unleash/unleash) | [GHSA-8x9f-5p9p-qw3g](https://github.com/Unleash/unleash/security/advisories/GHSA-8x9f-5p9p-qw3g) | Critical (9.6) | Pending |
+| [Unleash/unleash](https://github.com/Unleash/unleash) | [GHSA-fqvx-7r7p-qv45](https://github.com/Unleash/unleash/security/advisories/GHSA-fqvx-7r7p-qv45) | High (8.2) | Pending |
+| [Unleash/unleash](https://github.com/Unleash/unleash) | [GHSA-cfv8-pgmw-j5q5](https://github.com/Unleash/unleash/security/advisories/GHSA-cfv8-pgmw-j5q5) | High (7.5) | Pending |
+| [Unleash/unleash](https://github.com/Unleash/unleash) | [GHSA-jjv4-wjj6-wxg8](https://github.com/Unleash/unleash/security/advisories/GHSA-jjv4-wjj6-wxg8) | High (7.1) | Pending |
+| [Unleash/unleash](https://github.com/Unleash/unleash) | [GHSA-6888-5v48-wp45](https://github.com/Unleash/unleash/security/advisories/GHSA-6888-5v48-wp45) | Moderate (6.5) | Pending |
+| [Unleash/unleash](https://github.com/Unleash/unleash) | [GHSA-hhcp-38g2-wjcp](https://github.com/Unleash/unleash/security/advisories/GHSA-hhcp-38g2-wjcp) | Moderate (6.5) | Pending |
+| [Unleash/unleash](https://github.com/Unleash/unleash) | [GHSA-qmp6-rcx4-xghv](https://github.com/Unleash/unleash/security/advisories/GHSA-qmp6-rcx4-xghv) | Moderate (6.5) | Pending |
+| [Unleash/unleash](https://github.com/Unleash/unleash) | [GHSA-v7hc-7f2m-w8rh](https://github.com/Unleash/unleash/security/advisories/GHSA-v7hc-7f2m-w8rh) | Moderate (6.5) | Pending |
 
 # Requirements
 - Python 3.14+
@@ -84,22 +122,6 @@ python -c "import jaa, pathlib; print(pathlib.Path(jaa.__file__).parent / 'confi
 jaa --target ./some-repo --models ./models.yaml
 ```
 
-## Options
-`jaa --help` lists every option. They are grouped as:
-
-| Group | Options |
-|---|---|
-| input and output | `--target`, `--out-dir`, `--db`, `--report-lang`, `--verbose` |
-| config files | `--models`, `--env-file` |
-| run modes | `--resume`, `--report-only`, `--reaudit`, `--detective`, `--chain`, `--reuse-codeql` |
-| skip | `--skip-recon`, `--skip-auditor`, `--skip-identifier`, `--skip-detective`, `--skip-hacker`, `--skip-reviewer`, `--skip-reporter`, `--skip-chain` |
-| analysis scope | `--language`, `--routes-query`, `--taintpaths-query`, `--exclude-dir`, `--exclude-file`, `--max-paths`, `--security-policy`, `--extensive-defense-check`, `--area-source` |
-| run limits | `--ram`, `--workers`, `--max-iterations`, `--max-tokens`, `--max-failed-hacker`, `--max-failed-identifier`, `--exec-network-none`, `--docker-concurrency`, `--container-memory`, `--container-cpus`, `--max-poc-file-bytes` |
-
-A skip that leaves a later stage without input stops before the run. For example, `--skip-hacker` also needs `--skip-reviewer` and `--skip-chain`, because the Reviewer only judges Hacker PoCs.
-
-If the target has a security policy (`SECURITY*` in the root, `docs/` or `.github/`), the agents read it to decide what counts as a vulnerability. Pass other documents with `--security-policy`.
-
 ## Output
 Each run writes to `results/<target name>/<UTC>/` in the current directory:
 ```
@@ -136,8 +158,6 @@ flowchart LR
 3. **audit**: the Auditor records the access control facts of every HTTP handler.
 4. **hacking**: Identifier, Detective, Hacker and Reviewer run concurrently from queues. Hypotheses that fail go back to the agent that made them, until they are confirmed or abandoned. When the queues are empty, the chain stage links confirmed findings.
 5. **report**: the Reporter groups confirmed findings by root cause and writes a draft per group.
-
-# Agents in this project
 
 ## Recon Agent
 Reviews each entrypoint the CodeQL map found: identifies defenses, adds taint paths and entrypoints CodeQL missed, and groups handlers that should share the same checks (peers).
