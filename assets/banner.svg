@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 270" role="img" aria-label="Just Another Auditor. Your very own AppSec agent">
+<rect width="1280" height="270" rx="32" fill="#0f172a"/>
+<g fill="none" stroke-linecap="round" stroke-linejoin="round">
+<g transform="translate(124.43 138) scale(0.86)" stroke="#f8fafc" stroke-width="13">
+<path transform="translate(0 0)" d="M40 -84V-20a20 20 0 0 1-40 0"/>
+<path transform="translate(63 0)" d="M0 -56V-22a22 22 0 0 0 44 0V-56M44 -22V0"/>
+<path transform="translate(130 0)" d="M35 -46C31 -53 26 -56 18 -56C8 -56 1 -51 1 -43C1 -24 36 -34 36 -14C36 -5 28 0 18 0C9 0 3 -4 0 -11"/>
+<path transform="translate(189 0)" d="M11 -78V-16a16 16 0 0 0 16 16h3M0 -56H29"/>
+<path transform="translate(282 0)" d="M0 0L29 -84L58 0M11 -28H47"/>
+<path transform="translate(363 0)" d="M0 -56V0M0 -34a22 22 0 0 1 44 0V0"/>
+<path transform="translate(430 0)" d="M28 -56a28 28 0 1 0 0.01 0Z"/>
+<path transform="translate(509 0)" d="M11 -78V-16a16 16 0 0 0 16 16h3M0 -56H29"/>
+<path transform="translate(562 0)" d="M0 -84V0M0 -34a22 22 0 0 1 44 0V0"/>
+<path transform="translate(629 0)" d="M1 -28H55A27 28 0 1 0 47 -8"/>
+<path transform="translate(706 0)" d="M0 -56V0M0 -32a24 24 0 0 1 24-24"/>
+<path transform="translate(793 0)" d="M0 0L29 -84L58 0"/>
+<path transform="translate(793 0)" stroke="#34d399" stroke-width="9.3" d="M18 -24L27 -14L41 -33"/>
+<path transform="translate(874 0)" d="M0 -56V-22a22 22 0 0 0 44 0V-56M44 -22V0"/>
+<path transform="translate(941 0)" d="M28 -56a28 28 0 1 0 0.01 0ZM56 -84V0"/>
+<path transform="translate(1020 0)" d="M0 -56V0M0 -82v0.01"/>
+<path transform="translate(1043 0)" d="M11 -78V-16a16 16 0 0 0 16 16h3M0 -56H29"/>
+<path transform="translate(1096 0)" d="M28 -56a28 28 0 1 0 0.01 0Z"/>
+<path transform="translate(1175 0)" d="M0 -56V0M0 -32a24 24 0 0 1 24-24"/>
+</g>
+<g transform="translate(297.24 206) scale(0.38)" stroke="#cbd5e1" stroke-width="11">
+<path transform="translate(0 0)" d="M0 -84L28 -42L56 -84M28 -42V0"/>
+<path transform="translate(82 0)" d="M28 -56a28 28 0 1 0 0.01 0Z"/>
+<path transform="translate(164 0)" d="M0 -56V-22a22 22 0 0 0 44 0V-56M44 -22V0"/>
+<path transform="translate(234 0)" d="M0 -56V0M0 -32a24 24 0 0 1 24-24"/>
+<path transform="translate(328 0)" d="M0 -56L23 0L46 -56"/>
+<path transform="translate(400 0)" d="M1 -28H55A27 28 0 1 0 47 -8"/>
+<path transform="translate(480 0)" d="M0 -56V0M0 -32a24 24 0 0 1 24-24"/>
+<path transform="translate(530 0)" d="M0 -56L23 0M46 -56L13 24"/>
+<path transform="translate(646 0)" d="M28 -56a28 28 0 1 0 0.01 0Z"/>
+<path transform="translate(728 0)" d="M0 -56L18 0L36 -56L54 0L72 -56"/>
+<path transform="translate(826 0)" d="M0 -56V0M0 -34a22 22 0 0 1 44 0V0"/>
+<path transform="translate(940 0)" d="M0 0L29 -84L58 0M11 -28H47"/>
+<path transform="translate(1024 0)" d="M28 -56a28 28 0 1 0 0.01 0ZM0 -56V26"/>
+<path transform="translate(1106 0)" d="M28 -56a28 28 0 1 0 0.01 0ZM0 -56V26"/>
+<path transform="translate(1188 0)" d="M46 -68C42 -79 34 -84 24 -84C11 -84 2 -76 2 -64C2 -36 48 -48 48 -21C48 -8 38 0 24 0C13 0 4 -5 0 -16"/>
+<path transform="translate(1262 0)" d="M1 -28H55A27 28 0 1 0 47 -8"/>
+<path transform="translate(1342 0)" d="M48 -47A28 28 0 1 0 48 -9"/>
+<path transform="translate(1460 0)" d="M28 -56a28 28 0 1 0 0.01 0ZM56 -56V0"/>
+<path transform="translate(1542 0)" d="M28 -56a28 28 0 1 0 0.01 0ZM56 -56V4a22 22 0 0 1-22 22h-8a22 22 0 0 1-18-9"/>
+<path transform="translate(1624 0)" d="M1 -28H55A27 28 0 1 0 47 -8"/>
+<path transform="translate(1704 0)" d="M0 -56V0M0 -34a22 22 0 0 1 44 0V0"/>
+<path transform="translate(1774 0)" d="M11 -78V-16a16 16 0 0 0 16 16h3M0 -56H29"/>
+</g>
+</g>
+</svg>
