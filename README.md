@@ -1,6 +1,6 @@
 <h1><img src="https://raw.githubusercontent.com/MayflyJ1/JustAnotherAuditor/main/assets/logo.svg" alt="JAA logo" width="40" align="top"> Just-Another-Auditor</h1>
 
-<img src="https://raw.githubusercontent.com/MayflyJ1/JustAnotherAuditor/main/assets/banner.svg" alt="Just Another Auditor. Your very own AppSec agent" width="100%">
+<img src="https://raw.githubusercontent.com/MayflyJ1/JustAnotherAuditor/main/assets/banner.svg" alt="Just Another Auditor. No PoC, No finding" width="100%">
 
 Multi-agentic code auditor, for CVE hunting-like research.<br>
 Made by a lazy-ass CS student, not wanting to lift a finger for finding CVEs
