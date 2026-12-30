@@ -111,20 +111,19 @@ jaa --target ./some-repo --report-only results/some-repo/<UTC>
 ```
 
 ## Recommendations
-- This is an assiste tool, built on the premise of HITL. Report drafts are drafts: verify and rewrite them before sending.
+- This is an assist tool, built on the premise of human reviews. Report drafts are drafts: verify and rewrite them before sending.
 - Use your own CodeQL query for each tests. It **significantly** enhances the result. If you don't know or too lazy to write a CodeQL query, don't worry; LLMs can work miracles.
 
 ## Models
-Each agent uses a profile from `models.yaml`. The default sends the long, judgment-heavy conversations to a strong model and the high-volume ones to a cheap model:
+Each agent uses a profile from `models.yaml`. The default sends the long, judgment-heavy conversations to a strong model and the high-volume ones to a cheap model. Default settings:
 
 | Profile | Default model | Agents |
 |---|---|---|
 | strong | claude-opus-4-8 | Auditor, Detective, Reviewer |
 | cheap | deepseek-v4-pro (Anthropic-compatible API) | Recon, Identifier, Hacker, Reporter |
 
-To change models, copy the packaged file, edit it and pass it with `--models`:
+To change models, copy the packaged file(jaa/config/models.yaml), edit it and pass it with `--models`.
 ```
-python -c "import jaa, pathlib; print(pathlib.Path(jaa.__file__).parent / 'config/models.yaml')"
 jaa --target ./some-repo --models ./models.yaml
 ```
 
@@ -188,14 +187,15 @@ Groups confirmed findings by root cause and writes a report draft per group in `
 
 # Coming Soon
 - Lowering token usage
-- Support for repos built with multiple languages
+- More languages, and support for repos that mix several of them
 - Budget limit features
-- Web viewer for easier reading
+- Web viewer for easier reading and management
+- Automated custom CodeQL query building
 - Report delivery and alerts via email or Slack
 
 # Safety
 - PoCs are real exploits run against the target in local Docker containers. Use `--exec-network-none` to block the network in the run step. The build step keeps network access to install dependencies.
-- This project is for security research only. Only audit code you are allowed to test, and report findings through the project's security policy (coordinated disclosure).
+- This project is for security research only. Only audit code you are allowed to test, and report findings through the project's security policy.
 - `logs/` and `poc/` contain working exploits for unpatched issues. Do not publish them.
 
 # License
