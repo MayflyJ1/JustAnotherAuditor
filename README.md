@@ -10,6 +10,8 @@ jaa --target ./some-repo
 ```
 
 # Core Features
+Tired of LLMs spamming you with "vulnerabilities" that turn out to be trash? Make them bring proof.
+
 - Thorough static scan on code, powered by CodeQL and LLMs
 - Automated PoC writing, executed in local Docker containers and re-verified by a separate reviewer
 - Chaining confirmed findings into higher-impact vulnerabilities
@@ -22,6 +24,7 @@ jaa --target ./some-repo
 
 # Test Results
 35 published advisories across 5 open source projects, as of 2026-12-28: 1 Critical, 7 High, 26 Moderate, 1 Low.
+Tested on Ubuntu 24.04 LTS and macOS.
 
 | Repository | Advisory | Severity (CVSS) | CVE |
 |---|---|---|---|
@@ -182,6 +185,13 @@ Gets only the submitted PoC directory. Runs it again itself and approves or reje
 
 ## Reporter Agent
 Groups confirmed findings by root cause and writes a report draft per group in `--report-lang`. It does not change verdicts.
+
+# Coming Soon
+- Lowering token usage
+- Support for repos built with multiple languages
+- Budget limit features
+- Web viewer for easier reading
+- Report delivery and alerts via email or Slack
 
 # Safety
 - PoCs are real exploits run against the target in local Docker containers. Use `--exec-network-none` to block the network in the run step. The build step keeps network access to install dependencies.
